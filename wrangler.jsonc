@@ -11,9 +11,8 @@
   "d1_databases": [
     {
       "binding": "DB",
+      // Sin database_id: al publicar, Cloudflare crea la base de datos "timos" automáticamente.
       "database_name": "timos",
-      // Al desplegar, sustituir por el id que da `npx wrangler d1 create timos`
-      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],

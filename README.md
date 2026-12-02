@@ -42,57 +42,21 @@ SESSION_SECRET='un-texto-largo-y-aleatorio'
 ```
 
 ```bash
-npm run db:local
-```
-
-```bash
 npm run dev
 ```
 
 Abre http://localhost:8787.
 
-## Publicar en Cloudflare
+## Publicar en Cloudflare (desde el panel)
 
-1. Crea una cuenta gratuita en https://dash.cloudflare.com.
-2. Inicia sesión desde la terminal:
+La base de datos y sus tablas se crean solas: no hace falta ejecutar ningún comando.
 
-```bash
-npx wrangler login
-```
+1. En https://dash.cloudflare.com → **Workers & Pages** → **Create application** → **Import a repository**.
+2. Elige el repositorio `timos-hogwarts`, deja los comandos que vienen por defecto y pulsa **Deploy**.
+3. Cuando termine, entra en el Worker → **Settings** → **Variables and Secrets** y añade tres secretos (tipo **Secret**): `PROF_KEYS`, `ADMIN_PASSWORD` y `SESSION_SECRET`.
+4. Listo: la web queda en `https://timos-hogwarts.<tu-subdominio>.workers.dev`. Cada cambio que se suba a la rama `main` se publica solo.
 
-3. Crea la base de datos y copia el `database_id` que te devuelve dentro de `wrangler.jsonc`:
-
-```bash
-npx wrangler d1 create timos
-```
-
-4. Crea las tablas en la base de datos de Cloudflare:
-
-```bash
-npm run db:remote
-```
-
-5. Guarda los tres secretos (te pedirá el valor de cada uno):
-
-```bash
-npx wrangler secret put PROF_KEYS
-```
-
-```bash
-npx wrangler secret put ADMIN_PASSWORD
-```
-
-```bash
-npx wrangler secret put SESSION_SECRET
-```
-
-6. Publica:
-
-```bash
-npm run deploy
-```
-
-La web quedará en `https://timos-hogwarts.<tu-subdominio>.workers.dev`.
+Alternativa por terminal: `npx wrangler login`, guardar los tres secretos con `npx wrangler secret put NOMBRE` y `npm run deploy`.
 
 ## Durante los TIMOs
 

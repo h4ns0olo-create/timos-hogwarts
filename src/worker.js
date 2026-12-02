@@ -6,6 +6,7 @@ import {
   HttpError, json, readJson, signToken, verifyToken, randomId, makeCode, normalizeCode, nameKey,
   shuffledIdentity, similarity, letterOf,
 } from './util.js';
+import { ensureSchema } from './schema.js';
 
 const GRACE_MS = 45 * 1000;           // margen para envíos que llegan justo al acabar
 const SESSION_MS = 12 * 3600 * 1000;  // duración de la sesión de profesor/admin
@@ -16,6 +17,7 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
+      await ensureSchema(env.DB);
       return await route(request, env, url);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
