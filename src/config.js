@@ -28,11 +28,11 @@ export const SUBJECTS = [
   { id: 'dcao', nombre: 'Defensa contra las Artes Oscuras', profesor: 'Alessio Black', inicio: '2027-01-13T14:00', icono: 'shield' },
   { id: 'aparicion', nombre: 'Aparición', profesor: 'Massimo Gaunt', inicio: '2027-01-13T15:00', icono: 'swirl' },
   { id: 'herbologia', nombre: 'Herbología', profesor: 'Casper Wait', inicio: '2027-01-13T16:00', icono: 'leaf' },
-  { id: 'astronomia', nombre: 'Astronomía', profesor: 'Cedric Diggory', inicio: '2027-01-14T14:00', icono: 'star' },
+  { id: 'astronomia', nombre: 'Astronomía', profesor: 'Cedric Diggory', inicio: '2027-01-14T13:00', icono: 'star' },
+  { id: 'vuelo', nombre: 'Vuelo', profesor: 'Miguel Mora', inicio: '2027-01-14T14:00', icono: 'broom' },
   { id: 'adivinacion', nombre: 'Adivinación', profesor: 'Feniechie Grape', inicio: '2027-01-14T16:00', icono: 'eye' },
   { id: 'pociones', nombre: 'Pociones', profesor: 'Noah Berkshire', inicio: '2027-01-15T14:00', icono: 'cauldron' },
-  { id: 'vuelo', nombre: 'Vuelo', profesor: 'Nicolas Malfoy', inicio: '2027-01-15T16:00', icono: 'broom' },
-  { id: 'criaturas', nombre: 'Cuidado de Criaturas Mágicas', profesor: 'Ashley Grindelwald', inicio: '2027-01-16T14:00', icono: 'paw' },
+  { id: 'criaturas', nombre: 'Cuidado de Criaturas Mágicas', profesor: 'Ashley Grindelwald', inicio: '2027-01-15T16:00', icono: 'paw' },
 ];
 
 export function castleToMs(s) {
