@@ -1,0 +1,598 @@
+import {
+  SUBJECTS, CASAS, DURACION_MIN, PLAZO_CORRECCION_H, LIMITE_PREGUNTAS, CARTA_RELEASE, CASTLE_TZ,
+  PREGUNTAS_POR_EXAMEN, PUNTOS_POR_PREGUNTA, PAUTA, castleToMs, subjectById,
+} from './config.js';
+import {
+  HttpError, json, readJson, signToken, verifyToken, randomId, makeCode, normalizeCode, nameKey,
+  shuffledIdentity, similarity, letterOf,
+} from './util.js';
+
+const GRACE_MS = 45 * 1000;           // margen para envíos que llegan justo al acabar
+const SESSION_MS = 12 * 3600 * 1000;  // duración de la sesión de profesor/admin
+const SIMILAR_WARN = 0.5;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      return await route(request, env, url);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Error interno del Ministerio. Inténtalo de nuevo.' }, 500);
+    }
+  },
+};
+
+// ---------- enrutado ----------
+
+const ROUTES = [];
+function on(method, pattern, handler) {
+  ROUTES.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler });
+}
+
+async function route(request, env, url) {
+  for (const r of ROUTES) {
+    if (r.method !== request.method) continue;
+    const m = url.pathname.match(r.re);
+    if (m) return r.handler({ request, env, url, params: m.groups || {} });
+  }
+  throw new HttpError(404, 'No encontrado');
+}
+
+// ---------- tiempos ----------
+
+async function loadOverrides(env) {
+  const { results } = await env.DB.prepare('SELECT subject, opens_at, duration_min FROM overrides').all();
+  const map = {};
+  for (const r of results) map[r.subject] = r;
+  return map;
+}
+
+function timing(subject, overrides) {
+  const o = overrides[subject.id];
+  const opens = o ? o.opens_at : castleToMs(subject.inicio);
+  const duration = o ? o.duration_min : DURACION_MIN;
+  const closes = opens + duration * 60000;
+  const editableUntil = Math.min(castleToMs(LIMITE_PREGUNTAS), opens);
+  return { opens, closes, gradeBy: closes + PLAZO_CORRECCION_H * 3600000, editableUntil, override: !!o };
+}
+
+function publicSubject(s, t) {
+  return { id: s.id, nombre: s.nombre, profesor: s.profesor, icono: s.icono, opens: t.opens, closes: t.closes };
+}
+
+// ---------- sesiones ----------
+
+async function auth(request, env, role) {
+  const h = request.headers.get('authorization') || '';
+  const p = await verifyToken(h.replace(/^Bearer\s+/i, ''), env.SESSION_SECRET);
+  if (!p) throw new HttpError(401, 'Tu sesión ha caducado. Vuelve a entrar.');
+  if (role === 'admin' && p.role !== 'admin') throw new HttpError(403, 'Solo para el desarrollador');
+  return p;
+}
+
+function canSubject(session, subjectId) {
+  return session.role === 'admin' || (session.subjects || []).includes(subjectId);
+}
+
+function profKeys(env) {
+  try {
+    return JSON.parse(env.PROF_KEYS || '{}');
+  } catch {
+    return {};
+  }
+}
+
+// ---------- utilidades de exámenes ----------
+
+async function getQuestions(env, subjectId) {
+  const { results } = await env.DB.prepare('SELECT idx, text, options, correct FROM questions WHERE subject = ? ORDER BY idx').bind(subjectId).all();
+  return results.map((r) => ({ idx: r.idx, text: r.text, options: JSON.parse(r.options), correct: r.correct }));
+}
+
+async function getPractical(env, subjectId) {
+  return env.DB.prepare('SELECT scenario, notes, shuffle FROM practicals WHERE subject = ?').bind(subjectId).first();
+}
+
+function gradeTheory(questions, perms, answers) {
+  let score = 0;
+  const wrong = [];
+  questions.forEach((q, i) => {
+    const shown = answers[i];
+    const original = shown === null || shown === undefined ? null : perms[i][shown];
+    if (original === q.correct) score += PUNTOS_POR_PREGUNTA;
+    else wrong.push({ n: i + 1, original });
+  });
+  return { score, wrong };
+}
+
+// Cierra los intentos cuyo tiempo ya terminó y no se entregaron.
+async function finalizeExpired(env, subjectId) {
+  const now = Date.now();
+  const sql = subjectId
+    ? 'SELECT id, subject, answers, perms, deadline FROM attempts WHERE submitted_at IS NULL AND deadline < ? AND subject = ?'
+    : 'SELECT id, subject, answers, perms, deadline FROM attempts WHERE submitted_at IS NULL AND deadline < ?';
+  const stmt = subjectId ? env.DB.prepare(sql).bind(now - GRACE_MS, subjectId) : env.DB.prepare(sql).bind(now - GRACE_MS);
+  const { results } = await stmt.all();
+  if (!results.length) return;
+  const cache = {};
+  const updates = [];
+  for (const a of results) {
+    cache[a.subject] = cache[a.subject] || (await getQuestions(env, a.subject));
+    const { score } = gradeTheory(cache[a.subject], JSON.parse(a.perms), JSON.parse(a.answers));
+    updates.push(env.DB.prepare('UPDATE attempts SET submitted_at = ?, theory = ? WHERE id = ? AND submitted_at IS NULL').bind(a.deadline, score, a.id));
+  }
+  await env.DB.batch(updates);
+}
+
+function examPayload(attempt, student, subject, questions, practical) {
+  const perms = JSON.parse(attempt.perms);
+  return {
+    token: attempt.token,
+    subject: { id: subject.id, nombre: subject.nombre, profesor: subject.profesor, icono: subject.icono },
+    student: { name: student.name, house: student.house },
+    deadline: attempt.deadline,
+    now: Date.now(),
+    questions: questions.map((q, i) => ({ text: q.text, options: perms[i].map((o) => q.options[o]) })),
+    scenario: practical.scenario,
+    answers: JSON.parse(attempt.answers),
+    practical: attempt.practical,
+    submitted: !!attempt.submitted_at,
+  };
+}
+
+function cleanAnswers(raw) {
+  const out = [];
+  for (let i = 0; i < PREGUNTAS_POR_EXAMEN; i++) {
+    const v = Array.isArray(raw) ? raw[i] : null;
+    out.push(Number.isInteger(v) && v >= 0 && v <= 3 ? v : null);
+  }
+  return out;
+}
+
+function cleanPastes(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 100).map((p) => ({
+    chars: Math.max(0, Math.min(100000, Number(p && p.chars) || 0)),
+    at: Math.max(0, Number(p && p.at) || 0),
+  }));
+}
+
+async function attemptByToken(env, token) {
+  if (!token || typeof token !== 'string') throw new HttpError(400, 'Falta el examen');
+  const a = await env.DB.prepare('SELECT * FROM attempts WHERE token = ?').bind(token).first();
+  if (!a) throw new HttpError(404, 'No encontramos tu examen');
+  return a;
+}
+
+// ---------- API pública ----------
+
+on('GET', '/api/schedule', async ({ env }) => {
+  const overrides = await loadOverrides(env);
+  return json({
+    now: Date.now(),
+    castleTz: CASTLE_TZ,
+    durationMin: DURACION_MIN,
+    cartaRelease: castleToMs(CARTA_RELEASE),
+    houses: CASAS,
+    subjects: SUBJECTS.map((s) => publicSubject(s, timing(s, overrides))),
+  });
+});
+
+on('POST', '/api/exam/start', async ({ request, env }) => {
+  const body = await readJson(request);
+  const subject = subjectById(body.subject);
+  if (!subject) throw new HttpError(400, 'Asignatura desconocida');
+  const now = Date.now();
+  const t = timing(subject, await loadOverrides(env));
+  if (now < t.opens) throw new HttpError(409, 'Este examen todavía no ha empezado.');
+  if (now >= t.closes) throw new HttpError(409, 'Este examen ya ha terminado.');
+
+  const questions = await getQuestions(env, subject.id);
+  const practical = await getPractical(env, subject.id);
+  if (questions.length < PREGUNTAS_POR_EXAMEN || !practical) {
+    throw new HttpError(409, 'El profesor aún no ha terminado de preparar este examen. Avisa al desarrollador.');
+  }
+
+  let student;
+  let isNew = false;
+  if (body.code) {
+    student = await env.DB.prepare('SELECT * FROM students WHERE code = ?').bind(normalizeCode(body.code)).first();
+    if (!student) throw new HttpError(404, 'Ese código no existe. Revísalo bien, letra por letra.');
+  } else {
+    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 60) throw new HttpError(400, 'Escribe el nombre de tu personaje.');
+    if (!CASAS.includes(body.house)) throw new HttpError(400, 'Elige tu casa.');
+    const key = nameKey(name);
+    const existing = await env.DB.prepare('SELECT * FROM students WHERE name_key = ?').bind(key).first();
+    if (existing) {
+      // Alumno nuevo que cerró la página a mitad de su primer examen: aún no tiene código, así que retoma con nombre y casa.
+      const { results: prev } = await env.DB.prepare('SELECT subject, submitted_at FROM attempts WHERE code = ?').bind(existing.code).all();
+      const resumable = existing.house === body.house &&
+        (prev.length === 0 || (prev.length === 1 && prev[0].subject === subject.id && !prev[0].submitted_at));
+      if (!resumable) throw new HttpError(409, 'Ese personaje ya hizo otro TIMO. Entra con tu código (pestaña «Ya tengo código»).');
+      student = existing;
+    }
+  }
+  if (!student) {
+    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+    const key = nameKey(name);
+    let code;
+    for (let i = 0; i < 20; i++) {
+      code = makeCode();
+      const clash = await env.DB.prepare('SELECT 1 FROM students WHERE code = ?').bind(code).first();
+      if (!clash) break;
+    }
+    student = { code, name, name_key: key, house: body.house, created_at: now };
+    await env.DB.prepare('INSERT INTO students (code, name, name_key, house, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(student.code, student.name, student.name_key, student.house, now).run();
+    isNew = true;
+  }
+
+  let attempt = await env.DB.prepare('SELECT * FROM attempts WHERE code = ? AND subject = ?').bind(student.code, subject.id).first();
+  if (attempt && attempt.submitted_at) throw new HttpError(409, 'Ya entregaste este examen.');
+  if (!attempt) {
+    const perms = questions.map(() => (practical.shuffle ? shuffledIdentity(4) : [0, 1, 2, 3]));
+    attempt = {
+      id: randomId(12), token: randomId(24), code: student.code, subject: subject.id, started_at: now,
+      deadline: t.closes, submitted_at: null, answers: JSON.stringify(Array(PREGUNTAS_POR_EXAMEN).fill(null)),
+      perms: JSON.stringify(perms), practical: '', pastes: '[]',
+    };
+    await env.DB.prepare('INSERT INTO attempts (id, token, code, subject, started_at, deadline, answers, perms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(attempt.id, attempt.token, attempt.code, attempt.subject, attempt.started_at, attempt.deadline, attempt.answers, attempt.perms).run();
+  }
+  return json({ ...examPayload(attempt, student, subject, questions, practical), isNew });
+});
+
+on('GET', '/api/exam/resume', async ({ env, url }) => {
+  const a = await attemptByToken(env, url.searchParams.get('token'));
+  if (a.submitted_at || Date.now() > a.deadline + GRACE_MS) throw new HttpError(409, 'Este examen ya terminó.');
+  const subject = subjectById(a.subject);
+  const student = await env.DB.prepare('SELECT * FROM students WHERE code = ?').bind(a.code).first();
+  return json(examPayload(a, student, subject, await getQuestions(env, a.subject), await getPractical(env, a.subject)));
+});
+
+async function saveAttempt(env, body, submit) {
+  const a = await attemptByToken(env, body.token);
+  if (a.submitted_at) throw new HttpError(409, 'Este examen ya está entregado.');
+  const now = Date.now();
+  if (now > a.deadline + GRACE_MS) {
+    await finalizeExpired(env, a.subject);
+    if (submit) return { submitted: true, late: true, code: a.code, subject: a.subject };
+    throw new HttpError(409, 'Se acabó el tiempo. Se ha entregado lo último que se guardó.');
+  }
+  const answers = cleanAnswers(body.answers);
+  const practical = String(body.practical || '').slice(0, 6000);
+  const pastes = cleanPastes(body.pastes);
+  if (!submit) {
+    await env.DB.prepare('UPDATE attempts SET answers = ?, practical = ?, pastes = ? WHERE id = ? AND submitted_at IS NULL')
+      .bind(JSON.stringify(answers), practical, JSON.stringify(pastes), a.id).run();
+    return { saved: true, now };
+  }
+  const { score } = gradeTheory(await getQuestions(env, a.subject), JSON.parse(a.perms), answers);
+  await env.DB.prepare('UPDATE attempts SET answers = ?, practical = ?, pastes = ?, submitted_at = ?, theory = ? WHERE id = ? AND submitted_at IS NULL')
+    .bind(JSON.stringify(answers), practical, JSON.stringify(pastes), now, score, a.id).run();
+  return { submitted: true, code: a.code, at: now, subject: a.subject };
+}
+
+on('POST', '/api/exam/save', async ({ request, env }) => json(await saveAttempt(env, await readJson(request), false)));
+on('POST', '/api/exam/submit', async ({ request, env }) => json(await saveAttempt(env, await readJson(request), true)));
+
+// ---------- carta ----------
+
+async function buildCarta(env, code, { ignoreRelease = false } = {}) {
+  const student = await env.DB.prepare('SELECT code, name, house FROM students WHERE code = ?').bind(normalizeCode(code)).first();
+  if (!student) throw new HttpError(404, 'Ese código no existe. Revísalo bien, letra por letra.');
+  const now = Date.now();
+  const release = castleToMs(CARTA_RELEASE);
+  if (!ignoreRelease && now < release) return { estado: 'pronto', release, student: { name: student.name } };
+
+  await finalizeExpired(env);
+  const overrides = await loadOverrides(env);
+  const { results: attempts } = await env.DB.prepare('SELECT * FROM attempts WHERE code = ?').bind(student.code).all();
+  const { results: just } = await env.DB.prepare('SELECT subject FROM justified WHERE code = ?').bind(student.code).all();
+  const justifiedSet = new Set(just.map((j) => j.subject));
+  const bySubject = Object.fromEntries(attempts.map((a) => [a.subject, a]));
+
+  const rows = [];
+  const faltan = [];
+  for (const s of SUBJECTS) {
+    const t = timing(s, overrides);
+    const a = bySubject[s.id];
+    if (!a) {
+      if (now < t.closes) rows.push({ id: s.id, nombre: s.nombre, estado: 'pendiente' });
+      else rows.push({ id: s.id, nombre: s.nombre, estado: justifiedSet.has(s.id) ? 'justificado' : 'np' });
+      continue;
+    }
+    if (!a.submitted_at) {
+      rows.push({ id: s.id, nombre: s.nombre, estado: 'pendiente' });
+      continue;
+    }
+    if (!a.graded_at) {
+      faltan.push({ nombre: s.nombre, profesor: s.profesor });
+      rows.push({ id: s.id, nombre: s.nombre, estado: 'sin_corregir', teoria: a.theory });
+      continue;
+    }
+    const questions = await getQuestions(env, s.id);
+    const perms = JSON.parse(a.perms);
+    const { wrong } = gradeTheory(questions, perms, JSON.parse(a.answers));
+    const scores = JSON.parse(a.scores || '{}');
+    const practica = PAUTA.reduce((sum, p) => sum + (scores[p.key] || 0), 0);
+    const total = a.theory + practica;
+    rows.push({
+      id: s.id, nombre: s.nombre, profesor: s.profesor, estado: 'nota', teoria: a.theory, practica, total,
+      letra: letterOf(total), comentario: a.comment,
+      falladas: wrong.map((w) => {
+        const q = questions[w.n - 1];
+        return { n: w.n, pregunta: q.text, tuya: w.original === null ? null : q.options[w.original], correcta: q.options[q.correct] };
+      }),
+    });
+  }
+  const student_ = { name: student.name, house: student.house, code: student.code };
+  if (faltan.length && !ignoreRelease) return { estado: 'retenida', faltan, student: student_ };
+  return { estado: 'lista', student: student_, rows, faltan };
+}
+
+on('GET', '/api/carta', async ({ env, url }) => json(await buildCarta(env, url.searchParams.get('code'))));
+
+// ---------- profesores ----------
+
+on('POST', '/api/prof/login', async ({ request, env }) => {
+  const body = await readJson(request);
+  const keys = profKeys(env);
+  const pw = String(body.password || '');
+  const subjects = Object.prototype.hasOwnProperty.call(keys, pw) ? keys[pw].filter((id) => subjectById(id)) : null;
+  if (!subjects || !subjects.length) throw new HttpError(401, 'Contraseña incorrecta.');
+  const token = await signToken({ role: 'prof', subjects, exp: Date.now() + SESSION_MS }, env.SESSION_SECRET);
+  return json({ token, profesor: subjectById(subjects[0]).profesor });
+});
+
+async function subjectStatus(env, s, overrides, now) {
+  const t = timing(s, overrides);
+  const { n: qCount } = await env.DB.prepare('SELECT COUNT(*) AS n FROM questions WHERE subject = ?').bind(s.id).first();
+  const practical = await env.DB.prepare('SELECT 1 FROM practicals WHERE subject = ?').bind(s.id).first();
+  const counts = await env.DB.prepare(
+    'SELECT COUNT(*) AS total, SUM(CASE WHEN graded_at IS NOT NULL THEN 1 ELSE 0 END) AS graded FROM attempts WHERE subject = ?'
+  ).bind(s.id).first();
+  const fase = now < t.opens ? 'preparar' : now < t.closes ? 'en_curso' : 'corregir';
+  return {
+    id: s.id, nombre: s.nombre, profesor: s.profesor, icono: s.icono, ...t,
+    fase, editable: now < t.editableUntil, preguntas: qCount, caso: !!practical,
+    alumnos: counts.total || 0, corregidos: counts.graded || 0,
+  };
+}
+
+on('GET', '/api/prof/overview', async ({ request, env }) => {
+  const session = await auth(request, env);
+  const overrides = await loadOverrides(env);
+  const now = Date.now();
+  await finalizeExpired(env);
+  const ids = session.role === 'admin' ? SUBJECTS.map((s) => s.id) : session.subjects;
+  const list = [];
+  for (const id of ids) list.push(await subjectStatus(env, subjectById(id), overrides, now));
+  return json({ now, subjects: list, pauta: PAUTA });
+});
+
+function requireSubject(session, id) {
+  const s = subjectById(id);
+  if (!s) throw new HttpError(404, 'Asignatura desconocida');
+  if (!canSubject(session, id)) throw new HttpError(403, 'Esta asignatura no es tuya');
+  return s;
+}
+
+on('GET', '/api/prof/subject/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  const overrides = await loadOverrides(env);
+  const status = await subjectStatus(env, s, overrides, Date.now());
+  const questions = await getQuestions(env, s.id);
+  const slots = Array.from({ length: PREGUNTAS_POR_EXAMEN }, (_, i) => questions.find((q) => q.idx === i + 1) || null);
+  const practical = await getPractical(env, s.id);
+  return json({ status, questions: slots, practical: practical || null, pauta: PAUTA });
+});
+
+function assertEditable(session, s, overrides) {
+  const t = timing(s, overrides);
+  if (session.role !== 'admin' && Date.now() >= t.editableUntil) {
+    throw new HttpError(409, 'El plazo para preparar este examen ya terminó. Habla con el desarrollador.');
+  }
+}
+
+on('PUT', '/api/prof/question/:id/:idx', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  assertEditable(session, s, await loadOverrides(env));
+  const idx = Number(params.idx);
+  if (!Number.isInteger(idx) || idx < 1 || idx > PREGUNTAS_POR_EXAMEN) throw new HttpError(400, 'Número de pregunta no válido');
+  const body = await readJson(request);
+  const text = String(body.text || '').trim().slice(0, 600);
+  const options = Array.isArray(body.options) ? body.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 200)) : [];
+  const correct = Number(body.correct);
+  if (!text) throw new HttpError(400, 'Escribe el enunciado.');
+  if (options.length !== 4 || options.some((o) => !o)) throw new HttpError(400, 'Rellena las 4 opciones.');
+  if (!Number.isInteger(correct) || correct < 0 || correct > 3) throw new HttpError(400, 'Marca cuál es la respuesta correcta.');
+  await env.DB.prepare(
+    'INSERT INTO questions (subject, idx, text, options, correct, updated_at) VALUES (?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(subject, idx) DO UPDATE SET text = excluded.text, options = excluded.options, correct = excluded.correct, updated_at = excluded.updated_at'
+  ).bind(s.id, idx, text, JSON.stringify(options), correct, Date.now()).run();
+  return json({ ok: true });
+});
+
+on('PUT', '/api/prof/practical/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  assertEditable(session, s, await loadOverrides(env));
+  const body = await readJson(request);
+  const scenario = String(body.scenario || '').trim().slice(0, 2000);
+  if (scenario.length < 20) throw new HttpError(400, 'Describe la situación del caso práctico (mínimo 20 caracteres).');
+  const notes = String(body.notes || '').trim().slice(0, 2000);
+  const shuffle = body.shuffle === false ? 0 : 1;
+  await env.DB.prepare(
+    'INSERT INTO practicals (subject, scenario, notes, shuffle, updated_at) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(subject) DO UPDATE SET scenario = excluded.scenario, notes = excluded.notes, shuffle = excluded.shuffle, updated_at = excluded.updated_at'
+  ).bind(s.id, scenario, notes, shuffle, Date.now()).run();
+  return json({ ok: true });
+});
+
+on('GET', '/api/prof/attempts/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  const t = timing(s, await loadOverrides(env));
+  if (Date.now() < t.closes) throw new HttpError(409, 'Podrás corregir cuando termine el examen.');
+  await finalizeExpired(env, s.id);
+  const questions = await getQuestions(env, s.id);
+  const practical = await getPractical(env, s.id);
+  const { results } = await env.DB.prepare(
+    'SELECT a.*, st.name, st.house FROM attempts a JOIN students st ON st.code = a.code WHERE a.subject = ? ORDER BY st.name'
+  ).bind(s.id).all();
+  const list = results.map((a) => {
+    const { wrong } = gradeTheory(questions, JSON.parse(a.perms), JSON.parse(a.answers));
+    return {
+      id: a.id, code: a.code, name: a.name, house: a.house, theory: a.theory, falladas: wrong.map((w) => w.n),
+      practical: a.practical, pastes: JSON.parse(a.pastes), startedAt: a.started_at, submittedAt: a.submitted_at,
+      scores: a.scores ? JSON.parse(a.scores) : null, comment: a.comment, graded: !!a.graded_at, parecido: null,
+    };
+  });
+  for (const a of list) {
+    let best = null;
+    for (const b of list) {
+      if (a === b) continue;
+      const sim = similarity(a.practical, b.practical);
+      if (sim >= SIMILAR_WARN && (!best || sim > best.sim)) best = { sim, name: b.name };
+    }
+    if (best) a.parecido = { porcentaje: Math.round(best.sim * 100), con: best.name };
+  }
+  const { results: absent } = await env.DB.prepare(
+    'SELECT st.code, st.name, st.house, CASE WHEN j.code IS NULL THEN 0 ELSE 1 END AS justified FROM students st ' +
+    'LEFT JOIN justified j ON j.code = st.code AND j.subject = ? ' +
+    'WHERE st.code NOT IN (SELECT code FROM attempts WHERE subject = ?) ORDER BY st.name'
+  ).bind(s.id, s.id).all();
+  return json({ gradeBy: t.gradeBy, notes: practical ? practical.notes : '', scenario: practical ? practical.scenario : '', attempts: list, absent, pauta: PAUTA });
+});
+
+on('PUT', '/api/prof/grade/:attemptId', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const a = await env.DB.prepare('SELECT id, subject, submitted_at, deadline FROM attempts WHERE id = ?').bind(params.attemptId).first();
+  if (!a) throw new HttpError(404, 'Examen no encontrado');
+  const s = requireSubject(session, a.subject);
+  const t = timing(s, await loadOverrides(env));
+  if (Date.now() < t.closes) throw new HttpError(409, 'Podrás corregir cuando termine el examen.');
+  await finalizeExpired(env, s.id);
+  const body = await readJson(request);
+  const scores = {};
+  for (const p of PAUTA) {
+    const v = Number(body.scores && body.scores[p.key]);
+    if (!Number.isInteger(v) || v < 0 || v > p.max) throw new HttpError(400, `Puntuación no válida en «${p.label}».`);
+    scores[p.key] = v;
+  }
+  const comment = String(body.comment || '').trim().slice(0, 500);
+  await env.DB.prepare('UPDATE attempts SET scores = ?, comment = ?, graded_at = ? WHERE id = ?')
+    .bind(JSON.stringify(scores), comment, Date.now(), a.id).run();
+  return json({ ok: true });
+});
+
+on('PUT', '/api/prof/justify', async ({ request, env }) => {
+  const session = await auth(request, env);
+  const body = await readJson(request);
+  const s = requireSubject(session, body.subject);
+  const code = normalizeCode(body.code);
+  if (body.justified) await env.DB.prepare('INSERT OR IGNORE INTO justified (code, subject) VALUES (?, ?)').bind(code, s.id).run();
+  else await env.DB.prepare('DELETE FROM justified WHERE code = ? AND subject = ?').bind(code, s.id).run();
+  return json({ ok: true });
+});
+
+// ---------- desarrollador (admin) ----------
+
+on('POST', '/api/admin/login', async ({ request, env }) => {
+  const body = await readJson(request);
+  if (!env.ADMIN_PASSWORD || String(body.password || '') !== env.ADMIN_PASSWORD) throw new HttpError(401, 'Contraseña incorrecta.');
+  const token = await signToken({ role: 'admin', exp: Date.now() + SESSION_MS }, env.SESSION_SECRET);
+  return json({ token });
+});
+
+on('GET', '/api/admin/summary', async ({ request, env }) => {
+  await auth(request, env, 'admin');
+  await finalizeExpired(env);
+  const now = Date.now();
+  const overrides = await loadOverrides(env);
+  const { results: students } = await env.DB.prepare('SELECT code, name, house FROM students ORDER BY name').all();
+  const { results: attempts } = await env.DB.prepare('SELECT id, code, subject, theory, scores, graded_at, submitted_at, deadline FROM attempts').all();
+  const { results: just } = await env.DB.prepare('SELECT code, subject FROM justified').all();
+  const justSet = new Set(just.map((j) => j.code + '|' + j.subject));
+  const byKey = Object.fromEntries(attempts.map((a) => [a.code + '|' + a.subject, a]));
+
+  const houses = Object.fromEntries(CASAS.map((h) => [h, { E: 0, S: 0, A: 0, I: 0, D: 0, T: 0, NP: 0, J: 0, alumnos: 0 }]));
+  const rows = students.map((st) => {
+    houses[st.house].alumnos++;
+    const notas = {};
+    for (const s of SUBJECTS) {
+      const t = timing(s, overrides);
+      const a = byKey[st.code + '|' + s.id];
+      let v;
+      if (!a) v = now < t.closes ? '' : justSet.has(st.code + '|' + s.id) ? 'J' : 'NP';
+      else if (!a.submitted_at) v = '…';
+      else if (!a.graded_at) v = '?';
+      else {
+        const sc = JSON.parse(a.scores || '{}');
+        v = letterOf(a.theory + PAUTA.reduce((sum, p) => sum + (sc[p.key] || 0), 0));
+      }
+      if (houses[st.house][v] !== undefined) houses[st.house][v]++;
+      notas[s.id] = v;
+    }
+    return { ...st, notas };
+  });
+  const subjects = [];
+  for (const s of SUBJECTS) subjects.push(await subjectStatus(env, s, overrides, now));
+  return json({ now, houses, students: rows, subjects });
+});
+
+on('POST', '/api/admin/override', async ({ request, env }) => {
+  await auth(request, env, 'admin');
+  const body = await readJson(request);
+  const s = subjectById(body.subject);
+  if (!s) throw new HttpError(400, 'Asignatura desconocida');
+  if (body.clear) {
+    await env.DB.prepare('DELETE FROM overrides WHERE subject = ?').bind(s.id).run();
+    return json({ ok: true });
+  }
+  const opens = body.opensAt ? Number(body.opensAt) : Date.now();
+  const duration = Math.max(1, Math.min(240, Number(body.durationMin) || DURACION_MIN));
+  await env.DB.prepare(
+    'INSERT INTO overrides (subject, opens_at, duration_min) VALUES (?, ?, ?) ON CONFLICT(subject) DO UPDATE SET opens_at = excluded.opens_at, duration_min = excluded.duration_min'
+  ).bind(s.id, opens, duration).run();
+  return json({ ok: true });
+});
+
+on('POST', '/api/admin/reset', async ({ request, env }) => {
+  await auth(request, env, 'admin');
+  const body = await readJson(request);
+  const s = subjectById(body.subject);
+  if (!s) throw new HttpError(400, 'Asignatura desconocida');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM attempts WHERE subject = ?').bind(s.id),
+    env.DB.prepare('DELETE FROM justified WHERE subject = ?').bind(s.id),
+  ]);
+  return json({ ok: true });
+});
+
+on('POST', '/api/admin/extra-time', async ({ request, env }) => {
+  await auth(request, env, 'admin');
+  const body = await readJson(request);
+  const code = normalizeCode(body.code);
+  const s = subjectById(body.subject);
+  const minutes = Math.max(1, Math.min(60, Number(body.minutes) || 5));
+  if (!s) throw new HttpError(400, 'Asignatura desconocida');
+  const a = await env.DB.prepare('SELECT id, deadline, submitted_at FROM attempts WHERE code = ? AND subject = ?').bind(code, s.id).first();
+  if (!a) throw new HttpError(404, 'Ese alumno no ha empezado este examen.');
+  if (a.submitted_at) throw new HttpError(409, 'Ese examen ya está entregado.');
+  const base = Math.max(a.deadline, Date.now());
+  await env.DB.prepare('UPDATE attempts SET deadline = ? WHERE id = ?').bind(base + minutes * 60000, a.id).run();
+  return json({ ok: true, deadline: base + minutes * 60000 });
+});
+
+on('GET', '/api/admin/carta', async ({ request, env, url }) => {
+  await auth(request, env, 'admin');
+  return json(await buildCarta(env, url.searchParams.get('code'), { ignoreRelease: true }));
+});
