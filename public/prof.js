@@ -191,7 +191,7 @@ async function renderPanel(id, tab) {
     <div class="body">
       ${st.editable
         ? `<div class="alert info">${icon('hourglass', 18)}<span>Puedes editar hasta el <strong>${esc(dayLong(st.editableUntil))} a las ${esc(hhmm(st.editableUntil))}</strong> (hora del castillo).</span></div>`
-        : `<div class="alert warn">${icon('lock', 18)}<span>El plazo para preparar este examen terminó. Si necesitas cambiar algo, habla con el desarrollador.</span></div>`}
+        : `<div class="alert warn">${icon('lock', 18)}<span>El plazo para preparar este examen terminó. Si necesitas cambiar algo, habla con el profesor Spencer.</span></div>`}
       <div class="between"><h2 style="font-size:18px;font-weight:600">Preguntas teóricas</h2><span class="small muted">${filled} de 10 · 6 pts cada una</span></div>
       <ol style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px">
         ${d.questions.map((q, i) => `<li>${q

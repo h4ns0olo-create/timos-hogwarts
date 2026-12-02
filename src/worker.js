@@ -73,7 +73,7 @@ async function auth(request, env, role) {
   const h = request.headers.get('authorization') || '';
   const p = await verifyToken(h.replace(/^Bearer\s+/i, ''), env.SESSION_SECRET);
   if (!p) throw new HttpError(401, 'Tu sesión ha caducado. Vuelve a entrar.');
-  if (role === 'admin' && p.role !== 'admin') throw new HttpError(403, 'Solo para el desarrollador');
+  if (role === 'admin' && p.role !== 'admin') throw new HttpError(403, 'Acceso restringido');
   return p;
 }
 
@@ -197,7 +197,7 @@ on('POST', '/api/exam/start', async ({ request, env }) => {
   const questions = await getQuestions(env, subject.id);
   const practical = await getPractical(env, subject.id);
   if (questions.length < PREGUNTAS_POR_EXAMEN || !practical) {
-    throw new HttpError(409, 'El profesor aún no ha terminado de preparar este examen. Avisa al desarrollador.');
+    throw new HttpError(409, 'El profesor aún no ha terminado de preparar este examen. Avisa al profesor Spencer.');
   }
 
   let student;
@@ -209,8 +209,8 @@ on('POST', '/api/exam/start', async ({ request, env }) => {
   } else {
     const first = cleanName(body.firstName);
     const last = cleanName(body.lastName);
-    if (first.length < 2) throw new HttpError(400, 'Escribe el nombre de tu personaje.');
-    if (last.length < 2) throw new HttpError(400, 'Escribe el apellido de tu personaje.');
+    if (first.length < 2) throw new HttpError(400, 'Escribe tu nombre.');
+    if (last.length < 2) throw new HttpError(400, 'Escribe tu apellido.');
     if (first.length + last.length > 60) throw new HttpError(400, 'El nombre es demasiado largo.');
     if (!CASAS.includes(body.house)) throw new HttpError(400, 'Elige tu casa.');
     newName = first + ' ' + last;
@@ -221,7 +221,7 @@ on('POST', '/api/exam/start', async ({ request, env }) => {
       const { results: prev } = await env.DB.prepare('SELECT subject, submitted_at FROM attempts WHERE code = ?').bind(existing.code).all();
       const resumable = existing.house === body.house &&
         (prev.length === 0 || (prev.length === 1 && prev[0].subject === subject.id && !prev[0].submitted_at));
-      if (!resumable) throw new HttpError(409, 'Ese personaje ya hizo otro TIMO. Entra con tu código (pestaña «Ya tengo código»).');
+      if (!resumable) throw new HttpError(409, 'Ya hay un alumno con ese nombre que hizo otro TIMO. Si eres tú, entra con tu código (pestaña «Ya tengo código»).');
       student = existing;
     }
   }
@@ -416,7 +416,7 @@ on('GET', '/api/prof/subject/:id', async ({ request, env, params }) => {
 function assertEditable(session, s, overrides) {
   const t = timing(s, overrides);
   if (session.role !== 'admin' && Date.now() >= t.editableUntil) {
-    throw new HttpError(409, 'El plazo para preparar este examen ya terminó. Habla con el desarrollador.');
+    throw new HttpError(409, 'El plazo para preparar este examen ya terminó. Habla con el profesor Spencer.');
   }
 }
 

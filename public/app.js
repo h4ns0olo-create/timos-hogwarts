@@ -173,7 +173,7 @@ function renderHome() {
     const c = $('[data-clock="castle"]', app); if (c) c.textContent = hhmm(now());
     const l = $('[data-clock="local"]', app); if (l) l.textContent = hhmm(now(), localTz);
   });
-  // refresca horarios por si el desarrollador cambió algo (simulacro)
+  // refresca horarios por si cambió algo (simulacro)
   every(60000, async () => { try { await loadSchedule(); } catch { /* sin conexión */ } });
 }
 
@@ -207,7 +207,6 @@ function renderIdent(id) {
           <div class="field"><label class="lbl" for="apellido">Apellido</label>
             <input class="input" id="apellido" autocomplete="off" maxlength="30" value="${esc(st.last)}" placeholder="Vance"></div>
         </div>
-        <p class="small muted" style="margin:-4px 0 0">Escríbelos tal como es tu personaje en el rol.</p>
         <div class="field"><div class="lbl" id="casa-l">Tu casa</div>
           <div class="houses" role="group" aria-labelledby="casa-l">
             ${S.schedule.houses.map((h) => `<button type="button" class="housebtn" data-house="${h}" aria-pressed="${st.house === h}">${houseFlag(h)}<span style="flex:1">${h}</span>${st.house === h ? `<span style="color:var(--h1)">${icon('check', 18)}</span>` : ''}</button>`).join('')}
@@ -216,7 +215,7 @@ function renderIdent(id) {
       : `
         <div class="field"><label class="lbl" for="codigo">Código de examinando</label>
           <input class="input code" id="codigo" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="LECHUZA-482" value="${esc(st.code)}"></div>
-        <p class="small muted" style="margin:0">Lo recibiste al terminar tu primer TIMO. ¿Lo perdiste? Escríbele al desarrollador del rol con el nombre de tu personaje.</p>`}
+        <p class="small muted" style="margin:0">Lo recibiste al terminar tu primer TIMO. ¿Lo perdiste? Escríbele al profesor Spencer con tu nombre y apellido.</p>`}
       ${st.error ? `<div class="alert err" role="alert">${icon('warn', 18)}<span>${esc(st.error)}</span></div>` : ''}
       <div class="push stack">
         <div class="row small" style="color:var(--wax);align-items:flex-start">${icon('hourglass', 18)}<span>El examen dura ${S.schedule.durationMin} minutos y cierra a las ${esc(bothTimes(s.closes))} para todos, entres cuando entres.</span></div>
@@ -235,8 +234,8 @@ function renderIdent(id) {
       st.error = '';
       const body = { subject: s.id };
       if (st.tab === 'nuevo') {
-        if (st.first.trim().length < 2) { st.error = 'Escribe el nombre de tu personaje.'; return draw(); }
-        if (st.last.trim().length < 2) { st.error = 'Escribe el apellido de tu personaje.'; return draw(); }
+        if (st.first.trim().length < 2) { st.error = 'Escribe tu nombre.'; return draw(); }
+        if (st.last.trim().length < 2) { st.error = 'Escribe tu apellido.'; return draw(); }
         if (!st.house) { st.error = 'Elige tu casa.'; return draw(); }
         body.firstName = st.first.trim(); body.lastName = st.last.trim(); body.house = st.house;
       } else {
