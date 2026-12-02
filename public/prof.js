@@ -27,8 +27,14 @@ async function call(path, opts = {}) {
 function logout() {
   store.del('timo_prof');
   P.token = null;
-  location.hash = '#/';
-  render();
+  P.overview = null;
+  P.cache = {};
+  goHome();
+}
+
+function goHome() {
+  if (!location.hash || location.hash === '#/') render();
+  else location.hash = '#/';
 }
 
 function letterOf(total) {
@@ -95,8 +101,7 @@ function renderLogin(error = '') {
       const r = await api('/api/prof/login', { method: 'POST', body: { password: pw.value } });
       P.token = r.token; P.profesor = r.profesor;
       store.set('timo_prof', JSON.stringify({ token: r.token, profesor: r.profesor, exp: Date.now() + 11 * 3600 * 1000 }));
-      location.hash = '#/';
-      render();
+      goHome();
     } catch (err) { renderLogin(err.message); }
   });
   pw.focus();
@@ -273,6 +278,7 @@ async function renderQuestion(id, n) {
         <p class="small muted center-text" style="margin:0">El orden de las opciones se puede mezclar para cada alumno (se activa en el caso práctico).</p>
       </div>
     </form>`;
+    bindCommon();
     $('#enun', app).addEventListener('input', (e) => { form.text = e.target.value; });
     $$('[data-opt]', app).forEach((inp) => inp.addEventListener('input', () => { form.options[Number(inp.dataset.opt)] = inp.value; }));
     $$('[data-correct]', app).forEach((b) => b.addEventListener('click', () => { form.correct = Number(b.dataset.correct); draw(); }));
@@ -324,6 +330,7 @@ async function renderCaso(id) {
         ${ro ? `<a class="btn primary" href="#/s/${id}/preparar">Volver</a>` : '<button class="btn primary" type="submit">Guardar</button>'}
       </div>
     </form>`;
+    bindCommon();
     $('#sit', app).addEventListener('input', (e) => { form.scenario = e.target.value; });
     $('#notas', app).addEventListener('input', (e) => { form.notes = e.target.value; });
     $('#mezclar', app).addEventListener('click', () => { form.shuffle = !form.shuffle; $('#mezclar', app).setAttribute('aria-checked', String(form.shuffle)); });
