@@ -148,7 +148,9 @@ async function renderOverview() {
              <div class="card soft" style="padding:8px 10px"><div class="muted">Caso práctico</div><b style="color:${s.caso ? 'inherit' : 'var(--wax)'}">${s.caso ? 'Escrito' : 'Sin escribir'}</b></div>`
           : `<div class="card soft" style="padding:8px 10px"><div class="muted">Alumnos</div><b>${s.alumnos}</b></div>
              <div class="card soft" style="padding:8px 10px"><div class="muted">Corregidos</div><b>${s.corregidos} de ${s.alumnos}</b></div>`}
-      </div></a>`).join('')}
+      </div>
+      ${s.justificados ? `<div class="small muted">Supletorio: ${s.justificados} justificado${s.justificados === 1 ? '' : 's'} · ${s.supPreguntas} de 10 preguntas${s.supCaso ? ' · caso escrito' : ''}</div>` : ''}
+      </a>`).join('')}
     <p class="small muted center-text push" style="margin:0">Después de cada examen, aquí mismo aparecerán los alumnos por corregir.</p>
   </div>`;
   bindCommon();
@@ -179,8 +181,9 @@ async function renderPanel(id, tab) {
   const canGrade = st.fase === 'corregir';
   if (tab === 'corregir' && !canGrade) tab = 'preparar';
   if (!tab) tab = canGrade ? 'corregir' : 'preparar';
-  const tabs = `<div class="ptabs" role="tablist">
+  const tabs = `<div class="ptabs" role="tablist" style="grid-template-columns:repeat(3,minmax(0,1fr))">
     <button type="button" role="tab" data-tab="preparar" aria-selected="${tab === 'preparar'}">Preparar</button>
+    <button type="button" role="tab" data-tab="supletorio" aria-selected="${tab === 'supletorio'}">Supletorio</button>
     <button type="button" role="tab" data-tab="corregir" aria-selected="${tab === 'corregir'}" ${canGrade ? '' : 'disabled'}>Corregir${canGrade ? '' : '<br><span class="tiny">tras el examen</span>'}</button>
   </div>`;
   if (tab === 'preparar') {
@@ -231,6 +234,55 @@ async function renderPanel(id, tab) {
       try { await call('/api/prof/unblock/' + id, { method: 'POST', body: { key: b.dataset.unblock } }); toast('Alumno quitado'); renderPanel(id, 'preparar'); }
       catch (err) { toast(err.message, 4000); }
     }));
+  } else if (tab === 'supletorio') {
+    const r = R(id, 1);
+    const filled = d.supQuestions.filter(Boolean).length;
+    app.innerHTML = `${subjectBar(st)}${tabs}
+    <div class="body">
+      <div class="alert info">${icon('info', 18)}<span>El supletorio es el <strong>${esc(dayLong(st.supOpens))} a las ${esc(hhmm(st.supOpens))}</strong> (hora del castillo). Solo pueden entrar los alumnos que justifiques aquí.</span></div>
+      <div class="between"><h2 style="font-size:18px;font-weight:600">Ausencias justificadas</h2><span class="small muted">${d.excused.length} alumno${d.excused.length === 1 ? '' : 's'}</span></div>
+      <p class="small muted" style="margin:0">Alumnos que te avisaron con tiempo de que no podrán hacer el TIMO.</p>
+      ${d.excused.length ? `<div class="stack" style="gap:6px">${d.excused.map((b) => `<div class="listrow"><span style="flex:1;font-weight:600">${esc(b.name)}</span>
+        <button type="button" class="btn small" data-unexcuse="${esc(b.key)}" aria-label="Quitar a ${esc(b.name)}">Quitar</button></div>`).join('')}</div>` : ''}
+      <form class="card stack" id="exc" novalidate style="gap:8px">
+        <div class="grid2">
+          <div class="field"><label class="lbl small" for="efirst">Nombre</label><input class="input" id="efirst" autocomplete="off" maxlength="30"></div>
+          <div class="field"><label class="lbl small" for="elast">Apellido</label><input class="input" id="elast" autocomplete="off" maxlength="30"></div>
+        </div>
+        <button class="btn small primary" type="submit">${icon('plus', 16)} Justificar ausencia</button>
+      </form>
+      ${d.excused.length ? '' : `<p class="small muted" style="margin:0">Si nadie justifica su ausencia, no hace falta preparar el supletorio.</p>`}
+      ${st.supEditable
+        ? `<div class="alert info">${icon('hourglass', 18)}<span>Puedes preparar el supletorio hasta el <strong>${esc(dayLong(st.supEditableUntil))} a las ${esc(hhmm(st.supEditableUntil))}</strong>.</span></div>`
+        : `<div class="alert warn">${icon('lock', 18)}<span>El plazo para preparar el supletorio terminó.</span></div>`}
+      <div class="between"><h2 style="font-size:18px;font-weight:600">Preguntas del supletorio</h2><span class="small muted">${filled} de 10</span></div>
+      <ol style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px">
+        ${d.supQuestions.map((q, i) => `<li>${q
+          ? `<a class="slot" href="${r.q}${i + 1}" style="text-decoration:none;color:inherit"><span class="n">${i + 1}</span><span class="t">${esc(q.text)}</span><span style="color:var(--ok)">${icon('check', 16)}</span></a>`
+          : `<a class="slot empty" href="${r.q}${i + 1}" style="text-decoration:none"><span class="n">${i + 1}</span><span class="t" style="font-style:italic">Sin escribir</span>${st.supEditable ? `<span class="row small" style="gap:4px;font-weight:700;color:var(--plum)">${icon('plus', 14)} Escribir</span>` : ''}</a>`}</li>`).join('')}
+      </ol>
+      <div class="between" style="margin-top:6px"><h2 style="font-size:18px;font-weight:600">Caso práctico del supletorio</h2><span class="small muted">40 pts</span></div>
+      <a class="card row" href="${r.caso}" style="text-decoration:none;color:inherit;${d.supPractical ? '' : 'border:1.5px dashed var(--line3);background:var(--paper2)'}">
+        <span style="color:${d.supPractical ? 'var(--ok)' : 'var(--muted)'}">${icon('quill', 26)}</span>
+        <span style="flex:1;min-width:0">${d.supPractical
+          ? `<span style="display:block;font-weight:700">Escrito</span><span class="small muted" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(d.supPractical.scenario)}</span>`
+          : '<span style="display:block;font-weight:700">Aún no lo has escrito</span><span class="small muted">Una situación distinta a la del TIMO</span>'}</span>
+        ${icon('right', 18)}
+      </a>
+      <a class="btn push" href="${r.vista}">${icon('eye', 20)} Ver como lo verá un alumno</a>
+    </div>`;
+    $('#exc', app).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await call('/api/prof/excused/' + id, { method: 'POST', body: { firstName: $('#efirst', app).value, lastName: $('#elast', app).value } });
+        toast('Ausencia justificada');
+        renderPanel(id, 'supletorio');
+      } catch (err) { toast(err.message, 4000); }
+    });
+    $$('[data-unexcuse]', app).forEach((b) => b.addEventListener('click', async () => {
+      try { await call('/api/prof/unexcuse/' + id, { method: 'POST', body: { key: b.dataset.unexcuse } }); toast('Justificación quitada'); renderPanel(id, 'supletorio'); }
+      catch (err) { toast(err.message, 4000); }
+    }));
   } else {
     let g;
     try { g = await call('/api/prof/attempts/' + id); } catch (e) { return fail(e); }
@@ -242,19 +294,21 @@ async function renderPanel(id, tab) {
       <div class="progress"><i style="width:${total ? Math.round((done / total) * 100) : 0}%"></i></div>`)}${tabs}
     <div class="body">
       ${total === 0 ? '<div class="alert info">' + icon('info', 18) + '<span>Nadie hizo este examen.</span></div>' : ''}
+      ${g.supEnCurso ? `<div class="alert info">${icon('hourglass', 18)}<span>${g.supEnCurso} alumno${g.supEnCurso === 1 ? ' está' : 's están'} haciendo el supletorio. Aparecerán aquí cuando termine.</span></div>`
+        : st.justificados && now() < g.supCloses ? `<div class="alert info">${icon('info', 18)}<span>Los supletorios aparecerán aquí después del ${esc(dayLong(g.supOpens))}.</span></div>` : ''}
       <div class="stack" style="gap:8px">${g.attempts.map((a) => {
         const sc = a.scores ? Object.values(a.scores).reduce((x, y) => x + y, 0) : null;
         const L = a.graded ? letterOf(a.theory + sc) : null;
         return `<a class="listrow" href="#/s/${id}/c/${a.id}" style="text-decoration:none;color:inherit">
           ${houseFlag(a.house)}
-          <span style="flex:1;min-width:0"><span style="display:block;font-weight:600">${esc(a.name)}</span>
+          <span style="flex:1;min-width:0"><span style="display:block;font-weight:600">${esc(a.name)}${a.round ? ' <span class="chip plain" style="font-size:11px;padding:1px 7px">Supletorio</span>' : ''}</span>
           <span class="small muted">Teoría ${a.theory}/60${a.pastes.length ? ' · pegó texto' : ''}${a.parecido ? ' · ' + a.parecido.porcentaje + '% parecido' : ''}</span></span>
           ${a.pastes.length || a.parecido ? `<span style="color:var(--wax)" title="Revisar avisos">${icon('warn', 18)}</span>` : ''}
           ${a.annulled ? '<span class="chip todo">Anulado</span>' : a.graded ? `<span class="chip ok">${L}</span>` : '<span class="chip warn">Corregir</span>'}
         </a>`;
       }).join('')}</div>
       ${g.absent.length ? `<h2 style="font-size:18px;font-weight:600;margin-top:8px">No se presentaron</h2>
-        <p class="small muted" style="margin:0">Si alguien te avisó con un buen motivo, márcalo como justificado.</p>
+        <p class="small muted" style="margin:0">Si alguien te avisó con un buen motivo, márcalo como justificado: así podrá hacer el supletorio.</p>
         <div class="stack" style="gap:6px">${g.absent.map((s) => `<div class="listrow">${houseFlag(s.house)}<span style="flex:1">${esc(s.name)}</span>
           <span class="small muted">Justificado</span>
           <button type="button" class="switch" role="switch" aria-checked="${!!s.justified}" aria-label="Justificar a ${esc(s.name)}" data-just="${esc(s.code)}"><span></span></button></div>`).join('')}</div>` : ''}
@@ -266,22 +320,35 @@ async function renderPanel(id, tab) {
       catch (e) { b.setAttribute('aria-checked', String(!val)); toast(e.message); }
     }));
   }
-  $$('[data-tab]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/s/${id}${b.dataset.tab === 'corregir' ? '/corregir' : '/preparar'}`; }));
+  $$('[data-tab]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/s/${id}/${b.dataset.tab}`; }));
   bindCommon();
 }
 
-async function renderQuestion(id, n) {
+// Rutas y datos de cada ronda: 0 = TIMO, 1 = supletorio
+function R(id, round) {
+  return round
+    ? { q: `#/s/${id}/sp/`, caso: `#/s/${id}/scaso`, vista: `#/s/${id}/svista`, home: `#/s/${id}/supletorio`, qs: '?round=1', label: ' · Supletorio' }
+    : { q: `#/s/${id}/p/`, caso: `#/s/${id}/caso`, vista: `#/s/${id}/vista`, home: `#/s/${id}/preparar`, qs: '', label: '' };
+}
+const qsOf = (d, round) => (round ? d.supQuestions : d.questions);
+const prOf = (d, round) => (round ? d.supPractical : d.practical);
+const editableOf = (st, round) => (round ? st.supEditable : st.editable);
+
+async function renderQuestion(id, n, round = 0) {
   loading();
   let d;
   try { d = P.cache[id] || (await loadSubject(id)); } catch (e) { return fail(e); }
   const st = d.status;
-  const q = d.questions[n - 1] || { text: '', options: ['', '', '', ''], correct: null };
+  const r = R(id, round);
+  const list = qsOf(d, round);
+  const q = list[n - 1] || { text: '', options: ['', '', '', ''], correct: null };
   const form = { text: q.text, options: [...q.options], correct: q.correct };
-  const ro = !st.editable;
+  const ro = !editableOf(st, round);
   const draw = (error = '') => {
-    app.innerHTML = `${bar({ back: `#/s/${id}/preparar`, backLabel: st.nombre, title: `Pregunta ${n} de 10`, sub: '6 puntos' })}
+    app.innerHTML = `${bar({ back: r.home, backLabel: st.nombre, title: `Pregunta ${n} de 10${r.label}`, sub: '6 puntos' })}
     <form class="body" novalidate>
       ${ro ? `<div class="alert warn">${icon('lock', 18)}<span>Solo lectura: el plazo para editar terminó.</span></div>` : ''}
+      ${round ? `<div class="alert info">${icon('info', 18)}<span>Usa preguntas distintas a las del TIMO: quienes hagan el supletorio podrían conocerlas.</span></div>` : ''}
       <div class="field"><label class="lbl" for="enun">Enunciado</label>
         <textarea class="textarea" id="enun" rows="3" maxlength="600" ${ro ? 'readonly' : ''} placeholder="Escribe la pregunta…">${esc(form.text)}</textarea></div>
       <fieldset style="margin:0;padding:0;border:0" class="stack">
@@ -296,8 +363,8 @@ async function renderQuestion(id, n) {
       ${error ? `<div class="alert err" role="alert">${icon('warn', 18)}<span>${esc(error)}</span></div>` : ''}
       <div class="push stack">
         <div class="grid2">
-          <a class="btn" href="${n > 1 ? `#/s/${id}/p/${n - 1}` : `#/s/${id}/preparar`}">${n > 1 ? 'Anterior' : 'Volver'}</a>
-          ${ro ? `<a class="btn primary" href="${n < 10 ? `#/s/${id}/p/${n + 1}` : `#/s/${id}/preparar`}">${n < 10 ? 'Siguiente' : 'Terminar'}</a>`
+          <a class="btn" href="${n > 1 ? r.q + (n - 1) : r.home}">${n > 1 ? 'Anterior' : 'Volver'}</a>
+          ${ro ? `<a class="btn primary" href="${n < 10 ? r.q + (n + 1) : r.home}">${n < 10 ? 'Siguiente' : 'Terminar'}</a>`
                : `<button class="btn primary" type="submit">${n < 10 ? 'Guardar y seguir' : 'Guardar'}</button>`}
         </div>
         <p class="small muted center-text" style="margin:0">El orden de las opciones se puede mezclar para cada alumno (se activa en el caso práctico).</p>
@@ -313,28 +380,31 @@ async function renderQuestion(id, n) {
       if (form.options.some((o) => !o.trim())) return draw('Rellena las 4 opciones.');
       if (form.correct === null || form.correct === undefined) return draw('Marca cuál es la respuesta correcta.');
       try {
-        await call(`/api/prof/question/${id}/${n}`, { method: 'PUT', body: { text: form.text, options: form.options, correct: form.correct } });
-        d.questions[n - 1] = { idx: n, text: form.text.trim(), options: form.options.map((o) => o.trim()), correct: form.correct };
+        await call(`/api/prof/question/${id}/${n}${r.qs}`, { method: 'PUT', body: { text: form.text, options: form.options, correct: form.correct } });
+        list[n - 1] = { idx: n, text: form.text.trim(), options: form.options.map((o) => o.trim()), correct: form.correct };
         toast('Pregunta guardada');
-        const next = d.questions.findIndex((x, i) => !x && i > n - 1);
-        location.hash = n < 10 ? `#/s/${id}/p/${next !== -1 ? next + 1 : n + 1}` : `#/s/${id}/preparar`;
+        const next = list.findIndex((x, i) => !x && i > n - 1);
+        location.hash = n < 10 ? r.q + (next !== -1 ? next + 1 : n + 1) : r.home;
       } catch (err) { draw(err.message); }
     });
   };
   draw();
 }
 
-async function renderCaso(id) {
+async function renderCaso(id, round = 0) {
   loading();
   let d;
   try { d = P.cache[id] || (await loadSubject(id)); } catch (e) { return fail(e); }
   const st = d.status;
-  const ro = !st.editable;
-  const form = { scenario: d.practical ? d.practical.scenario : '', notes: d.practical ? d.practical.notes : '', shuffle: d.practical ? !!d.practical.shuffle : true };
+  const r = R(id, round);
+  const pr = prOf(d, round);
+  const ro = !editableOf(st, round);
+  const form = { scenario: pr ? pr.scenario : '', notes: pr ? pr.notes : '', shuffle: pr ? !!pr.shuffle : true };
   const draw = (error = '') => {
-    app.innerHTML = `${bar({ back: `#/s/${id}/preparar`, backLabel: st.nombre, title: 'Caso práctico', sub: '40 puntos' })}
+    app.innerHTML = `${bar({ back: r.home, backLabel: st.nombre, title: 'Caso práctico' + r.label, sub: '40 puntos' })}
     <form class="body" novalidate>
       ${ro ? `<div class="alert warn">${icon('lock', 18)}<span>Solo lectura: el plazo para editar terminó.</span></div>` : ''}
+      ${round ? `<div class="alert info">${icon('info', 18)}<span>Plantea una situación distinta a la del TIMO.</span></div>` : ''}
       <div class="field"><label class="lbl" for="sit">Situación que verán los alumnos</label>
         <textarea class="textarea" id="sit" rows="6" maxlength="2000" ${ro ? 'readonly' : ''} placeholder="Describe una situación…">${esc(form.scenario)}</textarea>
         <span class="small muted">Termina con una pregunta: «¿Qué haces?», «¿Cómo lo resolverías?»…</span></div>
@@ -351,8 +421,8 @@ async function renderCaso(id) {
       </div>
       ${error ? `<div class="alert err" role="alert">${icon('warn', 18)}<span>${esc(error)}</span></div>` : ''}
       <div class="grid2 push">
-        <a class="btn" href="#/s/${id}/vista">Vista previa</a>
-        ${ro ? `<a class="btn primary" href="#/s/${id}/preparar">Volver</a>` : '<button class="btn primary" type="submit">Guardar</button>'}
+        <a class="btn" href="${r.vista}">Vista previa</a>
+        ${ro ? `<a class="btn primary" href="${r.home}">Volver</a>` : '<button class="btn primary" type="submit">Guardar</button>'}
       </div>
     </form>`;
     bindCommon();
@@ -362,28 +432,31 @@ async function renderCaso(id) {
     $('form', app).addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await call(`/api/prof/practical/${id}`, { method: 'PUT', body: form });
-        d.practical = { scenario: form.scenario.trim(), notes: form.notes.trim(), shuffle: form.shuffle ? 1 : 0 };
+        await call(`/api/prof/practical/${id}${r.qs}`, { method: 'PUT', body: form });
+        const saved = { scenario: form.scenario.trim(), notes: form.notes.trim(), shuffle: form.shuffle ? 1 : 0 };
+        if (round) d.supPractical = saved; else d.practical = saved;
         toast('Caso práctico guardado');
-        location.hash = `#/s/${id}/preparar`;
+        location.hash = r.home;
       } catch (err) { draw(err.message); }
     });
   };
   draw();
 }
 
-async function renderPreview(id) {
+async function renderPreview(id, round = 0) {
   loading();
   let d;
   try { d = P.cache[id] || (await loadSubject(id)); } catch (e) { return fail(e); }
   const st = d.status;
-  app.innerHTML = `${bar({ back: `#/s/${id}/preparar`, backLabel: st.nombre, title: 'Vista previa', sub: 'Así lo verán tus alumnos (sin marcar la correcta)' })}
+  const r = R(id, round);
+  const pr = prOf(d, round);
+  app.innerHTML = `${bar({ back: r.home, backLabel: st.nombre, title: 'Vista previa' + r.label, sub: 'Así lo verán tus alumnos (sin marcar la correcta)' })}
   <div class="body">
-    ${d.questions.map((q, i) => q ? `<div class="qcard" style="margin-top:10px"><div class="ribbon">Pregunta ${i + 1}</div><p style="font-size:19px">${esc(q.text)}</p></div>
+    ${qsOf(d, round).map((q, i) => q ? `<div class="qcard" style="margin-top:10px"><div class="ribbon">Pregunta ${i + 1}</div><p style="font-size:19px">${esc(q.text)}</p></div>
       <div class="options">${q.options.map((o, j) => `<div class="option"><span class="display" style="width:24px">${'ABCD'[j]}</span><span class="txt">${esc(o)}</span></div>`).join('')}</div>`
       : `<div class="slot empty"><span class="n">${i + 1}</span><span class="t">Sin escribir</span></div>`).join('')}
     <h2 style="font-size:18px;font-weight:600;margin-top:10px">Caso práctico</h2>
-    ${d.practical ? `<div class="scenario"><div class="who">Situación planteada por el Prof. ${esc(st.profesor)}</div><p>${esc(d.practical.scenario)}</p></div>` : '<div class="slot empty"><span class="t">Sin escribir</span></div>'}
+    ${pr ? `<div class="scenario"><div class="who">Situación planteada por el Prof. ${esc(st.profesor)}</div><p>${esc(pr.scenario)}</p></div>` : '<div class="slot empty"><span class="t">Sin escribir</span></div>'}
   </div>`;
   bindCommon();
 }
@@ -423,7 +496,8 @@ async function renderGrade(id, attemptId) {
       ${a.parecido ? `<div class="alert warn">${icon('copies', 18)}<span>Se parece un <strong>${a.parecido.porcentaje}%</strong> a la respuesta de ${esc(a.parecido.con)}.</span></div>` : ''}
       <div class="card"><div class="tiny muted" style="letter-spacing:.06em;margin-bottom:6px">SU RESPUESTA</div>
         <p style="margin:0;white-space:pre-wrap">${a.practical ? esc(a.practical) : '<em class="muted">No escribió nada.</em>'}</p></div>
-      ${g.notes ? `<details class="subj"><summary><span class="row" style="gap:6px">${icon('lock', 16)} Tus notas privadas</span>${icon('right', 16)}</summary><div class="content"><div class="quote">${esc(g.notes)}</div></div></details>` : ''}
+      ${a.round ? `<div class="alert info">${icon('info', 18)}<span>Este alumno hizo el <strong>supletorio</strong>.</span></div>` : ''}
+      ${(a.round ? g.supNotes : g.notes) ? `<details class="subj"><summary><span class="row" style="gap:6px">${icon('lock', 16)} Tus notas privadas</span>${icon('right', 16)}</summary><div class="content"><div class="quote">${esc(a.round ? g.supNotes : g.notes)}</div></div></details>` : ''}
       ${a.annulled ? `<div class="alert err" style="flex-direction:column;gap:6px"><strong>Has anulado este TIMO.</strong><span>Motivo: ${esc(a.annulReason)}</span></div>
         <button type="button" class="btn" id="desanular">Quitar la anulación</button>` : `
       <div class="stack" style="gap:0">
@@ -508,10 +582,13 @@ function render() {
   const h = location.hash.replace(/^#/, '') || '/';
   let m;
   if ((m = h.match(/^\/s\/([\w-]+)\/p\/(\d+)$/))) return renderQuestion(m[1], Number(m[2]));
+  if ((m = h.match(/^\/s\/([\w-]+)\/sp\/(\d+)$/))) return renderQuestion(m[1], Number(m[2]), 1);
+  if ((m = h.match(/^\/s\/([\w-]+)\/scaso$/))) return renderCaso(m[1], 1);
+  if ((m = h.match(/^\/s\/([\w-]+)\/svista$/))) return renderPreview(m[1], 1);
   if ((m = h.match(/^\/s\/([\w-]+)\/caso$/))) return renderCaso(m[1]);
   if ((m = h.match(/^\/s\/([\w-]+)\/vista$/))) return renderPreview(m[1]);
   if ((m = h.match(/^\/s\/([\w-]+)\/c\/([\w-]+)$/))) return renderGrade(m[1], m[2]);
-  if ((m = h.match(/^\/s\/([\w-]+)(?:\/(preparar|corregir))?$/))) return renderPanel(m[1], m[2]);
+  if ((m = h.match(/^\/s\/([\w-]+)(?:\/(preparar|supletorio|corregir))?$/))) return renderPanel(m[1], m[2]);
   return renderOverview();
 }
 

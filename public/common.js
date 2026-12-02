@@ -237,7 +237,7 @@ export function cartaHtml(c) {
     </div>
     <table>
       <thead><tr><th>ASIGNATURA</th><th>TEORÍA /60</th><th>PRÁCTICA /40</th><th>NOTA</th></tr></thead>
-      <tbody>${c.rows.map((r) => `<tr><td>${esc(r.nombre)}</td>
+      <tbody>${c.rows.map((r) => `<tr><td>${esc(r.nombre)}${r.supletorio ? ' <span class="tiny muted">(supletorio)</span>' : ''}</td>
         <td class="num">${r.estado === 'nota' || r.estado === 'sin_corregir' ? r.teoria : '—'}</td>
         <td class="num">${r.estado === 'nota' ? r.practica : '—'}</td><td>${badge(r)}</td></tr>`).join('')}</tbody>
     </table>
@@ -260,7 +260,7 @@ export function cartaDetailHtml(c) {
   return annulled + c.rows.filter((r) => r.estado === 'nota').map((r) => `<details class="subj">
     <summary><span>${esc(r.nombre)}</span><span class="row" style="gap:8px"><span class="small muted mono">${r.total}/100</span>${badge(r)}</span></summary>
     <div class="content">
-      <div class="small muted">Teoría ${r.teoria}/60 · Práctica ${r.practica}/40 · ${esc(LETTER_NAMES[r.letra])}</div>
+      <div class="small muted">${r.supletorio ? 'Supletorio · ' : ''}Teoría ${r.teoria}/60 · Práctica ${r.practica}/40 · ${esc(LETTER_NAMES[r.letra])}</div>
       ${r.comentario ? `<div><div class="small" style="font-weight:600">Comentario del Prof. ${esc(r.profesor)}</div><div class="quote">${esc(r.comentario)}</div></div>` : ''}
       ${r.falladas.length ? `<div class="small" style="font-weight:600">Preguntas falladas</div>${r.falladas.map((f) => `<div class="card" style="padding:10px 12px">
         <div style="font-weight:600">${f.n}. ${esc(f.pregunta)}</div>

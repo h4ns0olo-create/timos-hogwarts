@@ -78,10 +78,11 @@ async function renderResumen() {
     <div class="table-wrap"><table class="data"><thead><tr><th>Casa</th><th class="c">Alumnos</th>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J', 'SD', 'ANU'].map((k) => `<th class="c">${k === 'J' ? 'JUS' : k}</th>`).join('')}</tr></thead>
     <tbody>${Object.entries(s.houses).map(([h, v]) => `<tr><td><span class="row" style="gap:8px">${houseFlag(h)} ${h}</span></td><td class="c">${v.alumnos}</td>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J', 'SD', 'ANU'].map((k) => `<td class="c">${v[k] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <h2 style="font-size:20px;margin-top:8px">Estado de cada examen</h2>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Asignatura</th><th>Profesor</th><th>Examen</th><th class="c">Preguntas</th><th class="c">Caso</th><th class="c">Alumnos</th><th class="c">Corregidos</th><th>Fase</th></tr></thead>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Asignatura</th><th>Profesor</th><th>Examen</th><th class="c">Preguntas</th><th class="c">Caso</th><th class="c">Alumnos</th><th class="c">Corregidos</th><th>Fase</th><th>Supletorio</th></tr></thead>
     <tbody>${s.subjects.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.profesor)}</td><td>${esc(cap(dayLong(x.opens)))} ${hhmm(x.opens)}${x.override ? ' <span class="chip warn">cambiado</span>' : ''}</td>
       <td class="c" style="color:${x.preguntas < 10 ? 'var(--wax)' : 'inherit'}">${x.preguntas}/10</td><td class="c">${x.caso ? '✓' : '<span style="color:var(--wax)">falta</span>'}</td>
-      <td class="c">${x.alumnos}</td><td class="c">${x.corregidos}</td><td>${FASE[x.fase]}</td></tr>`).join('')}</tbody></table></div>`);
+      <td class="c">${x.alumnos}</td><td class="c">${x.corregidos}</td><td>${FASE[x.fase]}</td>
+      <td>${x.justificados ? `${x.justificados} just. · <span style="color:${x.supPreguntas < 10 ? 'var(--wax)' : 'inherit'}">${x.supPreguntas}/10</span>${x.supCaso ? ' · caso' : ' · <span style="color:var(--wax)">sin caso</span>'}` : '—'}</td></tr>`).join('')}</tbody></table></div>`);
 }
 
 async function renderAlumnos() {
@@ -97,7 +98,7 @@ async function renderAlumnos() {
       : '<p class="muted" style="padding:12px;margin:0">Nadie todavía.</p>';
     $$('[data-copy]', app).forEach((b) => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Código copiado'); } catch { /* nada */ } }));
   };
-  frame('alumnos', `<p class="small muted" style="margin:0">${s.students.length} alumnos. Toca un código para copiarlo. «?» = sin corregir, «…» = haciendo el examen, «NP» = no presentado, «J» = justificado, «SD» = sin derecho a examen, «ANU» = anulado.</p>
+  frame('alumnos', `<p class="small muted" style="margin:0">${s.students.length} alumnos. Toca un código para copiarlo. «?» = sin corregir, «…» = haciendo el examen, «NP» = no presentado, «J» = justificado, «SD» = sin derecho a examen, «ANU» = anulado, «*» = nota del supletorio.</p>
     <input class="input" id="q" placeholder="Buscar por nombre o código" autocomplete="off">
     <div class="table-wrap" id="tabla"></div>`);
   draw();
@@ -108,8 +109,8 @@ async function renderExamenes() {
   let s;
   try { s = await getSummary(); } catch (e) { return frame('examenes', `<div class="alert err">${esc(e.message)}</div>`); }
   frame('examenes', `
-    <div class="alert info">${icon('info', 18)}<span><strong>Simulacro:</strong> «Abrir ahora» abre ese examen en este momento durante los minutos que pongas. Después, «Volver al horario» lo deja como estaba y «Borrar exámenes» elimina lo que hicieron los alumnos en esa asignatura.</span></div>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Asignatura</th><th>Horario</th><th>Alumnos</th><th>Acciones</th></tr></thead>
+    <div class="alert info">${icon('info', 18)}<span><strong>Simulacro:</strong> «Abrir ahora» abre ese examen (o su supletorio) en este momento durante los minutos que pongas. Después, «Volver al horario» lo deja como estaba y «Borrar exámenes» elimina lo que hicieron los alumnos en esa asignatura.</span></div>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Asignatura</th><th>Horario</th><th>Alumnos</th><th>Acciones</th><th>Supletorio</th></tr></thead>
     <tbody>${s.subjects.map((x) => `<tr><td>${esc(x.nombre)}</td>
       <td>${esc(cap(dayLong(x.opens)))} ${hhmm(x.opens)}–${hhmm(x.closes)}${x.override ? ' <span class="chip warn">cambiado</span>' : ''}</td>
       <td class="c">${x.alumnos}</td>
@@ -118,7 +119,10 @@ async function renderExamenes() {
         <button type="button" class="btn small primary" data-open="${x.id}">Abrir ahora</button>
         ${x.override ? `<button type="button" class="btn small" data-clear="${x.id}">Volver al horario</button>` : ''}
         <button type="button" class="btn small danger" data-reset="${x.id}" ${x.alumnos ? '' : 'disabled'}>Borrar exámenes</button>
-      </div></td></tr>`).join('')}</tbody></table></div>
+      </div></td>
+      <td><div class="row" style="gap:6px">${esc(cap(dayLong(x.supOpens)))} ${hhmm(x.supOpens)}${x.supOverride ? ' <span class="chip warn">cambiado</span>' : ''}
+        <button type="button" class="btn small" data-opensup="${x.id}">Abrir ahora</button>
+        ${x.supOverride ? `<button type="button" class="btn small" data-clearsup="${x.id}">Volver al horario</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div>
     <h2 style="font-size:20px;margin-top:8px">Dar tiempo extra</h2>
     <p class="small muted" style="margin:0">Para alguien que tuvo problemas de conexión a mitad de examen. Tiene que haberlo empezado.</p>
     <form class="row" id="extra" style="flex-wrap:wrap;gap:8px" novalidate>
@@ -133,6 +137,15 @@ async function renderExamenes() {
     const mins = Number($(`[data-min="${id}"]`, app).value) || 30;
     if (!(await confirmModal({ title: 'Abrir examen ahora', text: `El examen se abrirá ya durante ${mins} minutos para todos los alumnos.`, ok: 'Abrir' }))) return;
     try { await call('/api/admin/override', { method: 'POST', body: { subject: id, durationMin: mins } }); toast('Examen abierto'); reload(); } catch (e) { toast(e.message); }
+  }));
+  $$('[data-opensup]', app).forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.opensup;
+    const mins = Number($(`[data-min="${id}"]`, app).value) || 30;
+    if (!(await confirmModal({ title: 'Abrir supletorio ahora', text: `El supletorio se abrirá ya durante ${mins} minutos, solo para los alumnos justificados.`, ok: 'Abrir' }))) return;
+    try { await call('/api/admin/override', { method: 'POST', body: { subject: id, round: 1, durationMin: mins } }); toast('Supletorio abierto'); reload(); } catch (e) { toast(e.message); }
+  }));
+  $$('[data-clearsup]', app).forEach((b) => b.addEventListener('click', async () => {
+    try { await call('/api/admin/override', { method: 'POST', body: { subject: b.dataset.clearsup, round: 1, clear: true } }); toast('Horario del supletorio restaurado'); reload(); } catch (e) { toast(e.message); }
   }));
   $$('[data-clear]', app).forEach((b) => b.addEventListener('click', async () => {
     try { await call('/api/admin/override', { method: 'POST', body: { subject: b.dataset.clear, clear: true } }); toast('Horario original restaurado'); reload(); } catch (e) { toast(e.message); }

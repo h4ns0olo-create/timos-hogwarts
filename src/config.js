@@ -3,10 +3,12 @@
 export const CASTLE_TZ = 'America/Lima';
 export const CASTLE_OFFSET = '-05:00';
 
-export const DURACION_MIN = 30;          // duración de cada examen
-export const PLAZO_CORRECCION_H = 48;    // horas que tiene el profesor para corregir
-export const LIMITE_PREGUNTAS = '2027-01-10T23:59'; // hasta cuándo pueden editar sus preguntas
-export const CARTA_RELEASE = '2027-01-18T15:00';    // cuándo se puede consultar la carta
+export const DURACION_MIN = 30;                       // duración de cada examen
+export const LIMITE_PREGUNTAS = '2027-01-10T23:59';   // hasta cuándo pueden editar las preguntas del TIMO
+export const SUPLETORIO_DIAS = 7;                     // el supletorio es una semana después, mismo día y hora
+export const LIMITE_SUPLETORIO = '2027-01-17T23:59';  // hasta cuándo pueden editar las preguntas del supletorio
+export const CORRECCION_HASTA = '2027-01-24T23:59';   // plazo único para corregir (TIMOs y supletorios)
+export const CARTA_RELEASE = '2027-01-25T15:00';      // cuándo se puede consultar la carta
 
 export const CASAS = ['Gryffindor', 'Hufflepuff', 'Ravenclaw', 'Slytherin'];
 

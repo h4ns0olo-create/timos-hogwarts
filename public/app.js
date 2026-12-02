@@ -76,11 +76,34 @@ function subjectStatus(s) {
   return 'cerrado';
 }
 
+const timoEnd = () => Math.max(...S.schedule.subjects.map((s) => s.closes));
+const supEnd = () => Math.max(...S.schedule.subjects.map((s) => s.supCloses));
+const asSup = (s) => ({ ...s, opens: s.supOpens, closes: s.supCloses, sup: true });
+
+// Exámenes de la portada: la semana de TIMOs y, cuando termina, la de supletorios.
+// Un supletorio abierto antes de tiempo (simulacro) también aparece.
+function entries() {
+  const t = now();
+  const subs = S.schedule.subjects;
+  if (t >= timoEnd()) return subs.map(asSup);
+  const list = subs.map((s) => ({ ...s, sup: false }));
+  for (const s of subs) if (t >= s.supOpens && t < s.supCloses) list.push(asSup(s));
+  return list;
+}
+
+// Qué examen toca ahora para una asignatura: el TIMO o su supletorio.
+function windowFor(s) {
+  const t = now();
+  if (t >= s.supOpens && t < s.supCloses) return asSup(s);
+  if (t < s.closes) return { ...s, sup: false };
+  return asSup(s);
+}
+
 // ---------- portada ----------
 
-function groupDays() {
+function groupDays(list) {
   const days = [];
-  for (const s of S.schedule.subjects) {
+  for (const s of list) {
     const k = dayKey(s.opens);
     let d = days.find((x) => x.key === k);
     if (!d) { d = { key: k, ms: s.opens, subjects: [] }; days.push(d); }
@@ -108,25 +131,27 @@ function examCard(s) {
         <div style="flex:1;min-width:0"><div class="name">${esc(s.nombre)}</div><div class="small muted">${hhmm(s.opens)} · Prof. ${esc(s.profesor)}</div></div>
         <span class="chip live">EN CURSO</span>
       </div>
+      ${s.sup ? '<div class="small center-text" style="color:var(--ink2)">Supletorio · solo con ausencia justificada</div>' : ''}
       <div class="countdown"><span class="small" style="color:var(--ink2)">Cierra en</span><span class="big" data-count="${s.closes}">${clock(s.closes - now())}</span></div>
-      <a class="btn primary" href="#/examen/${esc(s.id)}">${icon('sparkle', 18)} Entrar al examen</a>
+      <a class="btn primary" href="#/examen/${esc(s.id)}">${icon('sparkle', 18)} ${s.sup ? 'Entrar al supletorio' : 'Entrar al examen'}</a>
     </div>`;
   }
   const right = st === 'proximo' ? `en <span data-dur="${s.opens}">${duration(s.opens - now())}</span>` : 'Cerrado';
   return `<div class="exam ${st === 'cerrado' ? 'closed' : ''}">
     <div class="icon">${icon(s.icono)}</div>
     <div style="flex:1;min-width:0"><div class="name">${esc(s.nombre)}</div>
-      <div class="meta">${sameAsCastle() ? hhmm(s.opens) : `${hhmm(s.opens)} · ${hhmm(s.opens, localTz)} tu hora`} · Prof. ${esc(s.profesor)}</div></div>
+      <div class="meta">${sameAsCastle() ? hhmm(s.opens) : `${hhmm(s.opens)} · ${hhmm(s.opens, localTz)} tu hora`} · Prof. ${esc(s.profesor)}</div>
+      ${s.sup ? '<div class="meta" style="font-style:italic">Supletorio · solo con ausencia justificada</div>' : ''}</div>
     <div class="state">${right}</div>
   </div>`;
 }
 
 function renderHome() {
   const draw = () => {
-    const days = groupDays();
+    const days = groupDays(entries());
     if (!S.day || !days.some((d) => d.key === S.day)) S.day = pickDay(days);
     const first = Math.min(...S.schedule.subjects.map((s) => s.opens));
-    const last = Math.max(...S.schedule.subjects.map((s) => s.closes));
+    const supWeek = now() >= timoEnd();
     const day = days.find((d) => d.key === S.day);
     const before = now() < first - 3600000 && dayKey(now()) !== days[0].key;
     app.innerHTML = `
@@ -148,7 +173,8 @@ function renderHome() {
       </div>
       ${before ? `<div class="card soft center-text"><div class="small muted">Los TIMOs empiezan el ${esc(dayLong(first))}</div>
         <div class="display" style="font-size:26px">Faltan <span data-dur="${first}">${duration(first - now())}</span></div></div>` : ''}
-      ${now() > last ? '<div class="alert info">' + icon('info', 18) + '<span>La semana de TIMOs ha terminado. ¡Espera tu carta del Ministerio!</span></div>' : ''}
+      ${supWeek && now() < supEnd() ? '<div class="alert info">' + icon('info', 18) + '<span>La semana de TIMOs ha terminado. Esta semana son los <strong>supletorios</strong>, solo para alumnos con ausencia justificada.</span></div>' : ''}
+      ${now() >= supEnd() ? '<div class="alert info">' + icon('info', 18) + '<span>Los TIMOs han terminado. ¡Espera tu carta del Ministerio!</span></div>' : ''}
       <h2 style="font-size:19px;font-weight:600">${esc(cap(dayLong(day.ms)))}</h2>
       <div class="stack">${day.subjects.map(examCard).join('')}</div>
       <a class="cartalink push" href="#/carta">
@@ -162,7 +188,7 @@ function renderHome() {
     $$('.day', app).forEach((b) => b.addEventListener('click', () => { S.day = b.dataset.day; draw(); }));
   };
 
-  const statusSig = () => S.schedule.subjects.map(subjectStatus).join();
+  const statusSig = () => entries().map((s) => s.id + subjectStatus(s)).join();
   let sig = statusSig();
   draw();
   every(1000, () => {
@@ -180,22 +206,25 @@ function renderHome() {
 // ---------- identificación ----------
 
 function renderIdent(id) {
-  const s = S.schedule.subjects.find((x) => x.id === id);
-  if (!s) { location.hash = '#/'; return; }
+  const subj = S.schedule.subjects.find((x) => x.id === id);
+  if (!subj) { location.hash = '#/'; return; }
+  let s = windowFor(subj);
   const savedCode = store.get('timo_code') || '';
   const st = { tab: savedCode ? 'codigo' : 'nuevo', house: null, first: '', last: '', code: savedCode, busy: false, error: '' };
 
   const draw = () => {
+    s = windowFor(subj);
     const status = subjectStatus(s);
     if (st.house) app.dataset.house = st.house; else delete app.dataset.house;
     app.innerHTML = `
     <div class="bar"><a class="back" href="#/">${icon('left', 16)} Volver</a>
-      <div class="kicker">TIMO de ${esc(s.nombre)} · Prof. ${esc(s.profesor)}</div>
+      <div class="kicker">${s.sup ? 'Supletorio' : 'TIMO'} de ${esc(s.nombre)} · Prof. ${esc(s.profesor)}</div>
       <h1>Identificación del examinando</h1></div>
     <form class="body" novalidate>
       ${status !== 'abierto' ? `<div class="alert info">${icon('info', 18)}<span>${status === 'proximo'
-        ? `Este examen abre el ${esc(dayLong(s.opens))} a las ${esc(bothTimes(s.opens))}.`
+        ? `${s.sup ? 'El supletorio' : 'Este examen'} abre el ${esc(dayLong(s.opens))} a las ${esc(bothTimes(s.opens))}.`
         : 'Este examen ya ha terminado.'}</span></div>` : ''}
+      ${s.sup && status !== 'cerrado' ? `<div class="alert warn">${icon('info', 18)}<span>El supletorio es solo para alumnos cuya ausencia justificó su profesor.</span></div>` : ''}
       <div class="tabs" role="tablist">
         <button type="button" role="tab" data-tab="nuevo" aria-selected="${st.tab === 'nuevo'}">Es mi primer TIMO</button>
         <button type="button" role="tab" data-tab="codigo" aria-selected="${st.tab === 'codigo'}">Ya tengo código</button>
@@ -253,9 +282,9 @@ function renderIdent(id) {
     });
   };
   draw();
-  let last = subjectStatus(s);
+  let last = subjectStatus(windowFor(subj)) + windowFor(subj).sup;
   every(2000, () => {
-    const cur = subjectStatus(s);
+    const cur = subjectStatus(windowFor(subj)) + windowFor(subj).sup;
     if (cur !== last && !st.busy) { last = cur; draw(); }
   });
 }
@@ -338,7 +367,7 @@ function renderExam() {
   const head = `
   <div class="houseband">
     ${shield()}
-    <div class="info"><div class="subj">TIMO de ${esc(e.subject.nombre)}</div><div class="who">${esc(e.student.name)} · ${esc(e.student.house)}</div></div>
+    <div class="info"><div class="subj">${e.supletorio ? 'Supletorio' : 'TIMO'} de ${esc(e.subject.nombre)}</div><div class="who">${esc(e.student.name)} · ${esc(e.student.house)}</div></div>
     <div class="timer ${left < 300000 ? 'low' : ''}" id="timer" role="timer" aria-label="Tiempo restante ${clock(left)}">${icon('hourglass', 18)}<span id="timer-t">${clock(left)}</span></div>
   </div><div class="stripe"></div>
   <div id="net" class="alert warn hidden" style="border-radius:0">${icon('warn', 18)}<span>Sin conexión. Tus respuestas se guardarán cuando vuelva internet.</span></div>`;
@@ -442,11 +471,11 @@ async function submit(auto) {
   for (let i = 0; i < 4; i++) {
     try {
       const r = await api('/api/exam/submit', { method: 'POST', body: payload() });
-      finishExam({ code: r.code, late: !!r.late || auto, subject: e.subject, isNew: !store.get('timo_code') });
+      finishExam({ code: r.code, late: !!r.late || auto, subject: e.subject, sup: e.supletorio, isNew: !store.get('timo_code') });
       return;
     } catch (err) {
       if (err.status === 409 && /entregado/.test(err.message)) {
-        finishExam({ code: store.get('timo_code'), late: auto, subject: e.subject });
+        finishExam({ code: store.get('timo_code'), late: auto, subject: e.subject, sup: e.supletorio });
         return;
       }
       if (err.status !== 0 || i === 3) {
@@ -489,7 +518,7 @@ function renderEntrega(info) {
   <div class="body center rise">
     <div class="stack" style="gap:4px">
       <h1 class="display" style="font-size:30px;line-height:1.1">¡Tu examen va volando al Ministerio!</h1>
-      <p class="muted" style="margin:0">TIMO de ${esc(info.subject.nombre)}${info.late ? ' · se acabó el tiempo y se entregó lo que tenías' : ''}</p>
+      <p class="muted" style="margin:0">${info.sup ? 'Supletorio' : 'TIMO'} de ${esc(info.subject.nombre)}${info.late ? ' · se acabó el tiempo y se entregó lo que tenías' : ''}</p>
     </div>
     ${info.code ? `<div class="codecard">
       <div style="position:relative;font-size:15px;opacity:.92">Tu código de examinando</div>
