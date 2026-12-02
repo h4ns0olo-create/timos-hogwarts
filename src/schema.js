@@ -6,14 +6,34 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, code TEXT NOT NULL, subject TEXT NOT NULL, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, submitted_at INTEGER, answers TEXT NOT NULL DEFAULT '[]', perms TEXT NOT NULL, practical TEXT NOT NULL DEFAULT '', pastes TEXT NOT NULL DEFAULT '[]', theory INTEGER, scores TEXT, comment TEXT NOT NULL DEFAULT '', graded_at INTEGER, UNIQUE (code, subject))`,
   `CREATE INDEX IF NOT EXISTS attempts_subject ON attempts (subject)`,
   `CREATE TABLE IF NOT EXISTS justified (code TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY (code, subject))`,
+  `CREATE TABLE IF NOT EXISTS blocked (subject TEXT NOT NULL, name_key TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (subject, name_key))`,
   `CREATE TABLE IF NOT EXISTS overrides (subject TEXT PRIMARY KEY, opens_at INTEGER NOT NULL, duration_min INTEGER NOT NULL)`,
 ];
+
+// Columnas añadidas después de la primera versión (ALTER TABLE no admite IF NOT EXISTS).
+const COLUMNS = {
+  attempts: [
+    ['annulled', "INTEGER NOT NULL DEFAULT 0"],
+    ['annul_reason', "TEXT NOT NULL DEFAULT ''"],
+  ],
+};
+
+async function migrate(db) {
+  await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
+  for (const [table, cols] of Object.entries(COLUMNS)) {
+    const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
+    const have = new Set(results.map((r) => r.name));
+    for (const [name, def] of cols) {
+      if (!have.has(name)) await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`).run();
+    }
+  }
+}
 
 let ready = null;
 
 export function ensureSchema(db) {
   if (!ready) {
-    ready = db.batch(SCHEMA.map((sql) => db.prepare(sql))).catch((e) => {
+    ready = migrate(db).catch((e) => {
       ready = null;
       throw e;
     });

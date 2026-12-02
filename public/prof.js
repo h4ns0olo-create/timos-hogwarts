@@ -185,6 +185,8 @@ async function renderPanel(id, tab) {
   </div>`;
   if (tab === 'preparar') {
     const filled = d.questions.filter(Boolean).length;
+    let blocked = [];
+    try { blocked = (await call('/api/prof/blocked/' + id)).blocked; } catch (e) { return fail(e); }
     app.innerHTML = `${subjectBar(st)}${tabs}
     <div class="body">
       ${st.editable
@@ -204,13 +206,36 @@ async function renderPanel(id, tab) {
           : '<span style="display:block;font-weight:700">Aún no lo has escrito</span><span class="small muted">Una situación en la que el alumno cuente qué haría</span>'}</span>
         ${icon('right', 18)}
       </a>
+      <div class="between" style="margin-top:6px"><h2 style="font-size:18px;font-weight:600">Sin derecho a examen</h2><span class="small muted">${blocked.length} alumno${blocked.length === 1 ? '' : 's'}</span></div>
+      <p class="small muted" style="margin:0">Alumnos que no entregaron los trabajos pendientes. No podrán entrar a tu TIMO y en su carta aparecerá «Sin derecho a examen».</p>
+      ${blocked.length ? `<div class="stack" style="gap:6px">${blocked.map((b) => `<div class="listrow"><span style="flex:1;font-weight:600">${esc(b.name)}</span>
+        <button type="button" class="btn small" data-unblock="${esc(b.key)}" aria-label="Quitar a ${esc(b.name)}">Quitar</button></div>`).join('')}</div>` : ''}
+      <form class="card stack" id="blk" novalidate style="gap:8px">
+        <div class="grid2">
+          <div class="field"><label class="lbl small" for="bfirst">Nombre</label><input class="input" id="bfirst" autocomplete="off" maxlength="30"></div>
+          <div class="field"><label class="lbl small" for="blast">Apellido</label><input class="input" id="blast" autocomplete="off" maxlength="30"></div>
+        </div>
+        <button class="btn small primary" type="submit">${icon('plus', 16)} Añadir alumno</button>
+      </form>
       <a class="btn push" href="#/s/${id}/vista">${icon('eye', 20)} Ver como lo verá un alumno</a>
     </div>`;
+    $('#blk', app).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await call('/api/prof/blocked/' + id, { method: 'POST', body: { firstName: $('#bfirst', app).value, lastName: $('#blast', app).value } });
+        toast('Alumno añadido');
+        renderPanel(id, 'preparar');
+      } catch (err) { toast(err.message, 4000); }
+    });
+    $$('[data-unblock]', app).forEach((b) => b.addEventListener('click', async () => {
+      try { await call('/api/prof/unblock/' + id, { method: 'POST', body: { key: b.dataset.unblock } }); toast('Alumno quitado'); renderPanel(id, 'preparar'); }
+      catch (err) { toast(err.message, 4000); }
+    }));
   } else {
     let g;
     try { g = await call('/api/prof/attempts/' + id); } catch (e) { return fail(e); }
     P.cache[id + ':g'] = g;
-    const done = g.attempts.filter((a) => a.graded).length;
+    const done = g.attempts.filter((a) => a.graded || a.annulled).length;
     const total = g.attempts.length;
     const left = g.gradeBy - now();
     app.innerHTML = `${subjectBar(st, `<div class="between small" style="color:#D8CBB4;margin-top:6px"><span>${done} de ${total} corregidos</span><span>Plazo: ${esc(dayLong(g.gradeBy))} ${hhmm(g.gradeBy)}${left > 0 ? ' · quedan ' + esc(duration(left)) : ' · ¡vencido!'}</span></div>
@@ -225,7 +250,7 @@ async function renderPanel(id, tab) {
           <span style="flex:1;min-width:0"><span style="display:block;font-weight:600">${esc(a.name)}</span>
           <span class="small muted">Teoría ${a.theory}/60${a.pastes.length ? ' · pegó texto' : ''}${a.parecido ? ' · ' + a.parecido.porcentaje + '% parecido' : ''}</span></span>
           ${a.pastes.length || a.parecido ? `<span style="color:var(--wax)" title="Revisar avisos">${icon('warn', 18)}</span>` : ''}
-          ${a.graded ? `<span class="chip ok">${L}</span>` : '<span class="chip warn">Corregir</span>'}
+          ${a.annulled ? '<span class="chip todo">Anulado</span>' : a.graded ? `<span class="chip ok">${L}</span>` : '<span class="chip warn">Corregir</span>'}
         </a>`;
       }).join('')}</div>
       ${g.absent.length ? `<h2 style="font-size:18px;font-weight:600;margin-top:8px">No se presentaron</h2>
@@ -375,7 +400,11 @@ async function renderGrade(id, attemptId) {
   if (!a) { location.hash = `#/s/${id}/corregir`; return; }
   const scores = a.scores ? { ...a.scores } : Object.fromEntries(g.pauta.map((p) => [p.key, 0]));
   let comment = a.comment || '';
-  const done = g.attempts.filter((x) => x.graded).length;
+  const done = g.attempts.filter((x) => x.graded || x.annulled).length;
+  const nextUrl = () => {
+    const next = g.attempts.find((x) => !x.graded && !x.annulled && x.id !== a.id);
+    return next ? `#/s/${id}/c/${next.id}` : `#/s/${id}/corregir`;
+  };
   const draw = () => {
     const practica = g.pauta.reduce((s, p) => s + scores[p.key], 0);
     const total = a.theory + practica;
@@ -395,6 +424,8 @@ async function renderGrade(id, attemptId) {
       <div class="card"><div class="tiny muted" style="letter-spacing:.06em;margin-bottom:6px">SU RESPUESTA</div>
         <p style="margin:0;white-space:pre-wrap">${a.practical ? esc(a.practical) : '<em class="muted">No escribió nada.</em>'}</p></div>
       ${g.notes ? `<details class="subj"><summary><span class="row" style="gap:6px">${icon('lock', 16)} Tus notas privadas</span>${icon('right', 16)}</summary><div class="content"><div class="quote">${esc(g.notes)}</div></div></details>` : ''}
+      ${a.annulled ? `<div class="alert err" style="flex-direction:column;gap:6px"><strong>Has anulado este TIMO.</strong><span>Motivo: ${esc(a.annulReason)}</span></div>
+        <button type="button" class="btn" id="desanular">Quitar la anulación</button>` : `
       <div class="stack" style="gap:0">
         <div style="font-weight:600;margin-bottom:2px">Caso práctico</div>
         ${g.pauta.map((p) => `<div class="stepper"><span class="l">${esc(p.label)}</span>
@@ -407,8 +438,26 @@ async function renderGrade(id, attemptId) {
       <div class="field"><label class="lbl" for="com">Comentario para el alumno <span class="muted" style="font-weight:400">(sale en su carta)</span></label>
         <textarea class="textarea" id="com" rows="3" maxlength="500" placeholder="Opcional">${esc(comment)}</textarea></div>
       <button type="button" class="btn primary push" id="guardar">${a.graded ? 'Guardar cambios' : 'Guardar y siguiente alumno'}</button>
+      <button type="button" class="linkbtn small" id="anular" style="align-self:center;color:var(--wax)">Anular este TIMO</button>`}
     </div>`;
     bindCommon();
+    const des = $('#desanular', app);
+    if (des) {
+      des.addEventListener('click', async () => {
+        try { await call(`/api/prof/annul/${a.id}`, { method: 'PUT', body: { annulled: false } }); toast('Anulación quitada'); a.annulled = false; a.annulReason = ''; draw(); }
+        catch (e) { toast(e.message, 4000); }
+      });
+      return;
+    }
+    $('#anular', app).addEventListener('click', async () => {
+      const reason = await annulModal(a.name);
+      if (!reason) return;
+      try {
+        await call(`/api/prof/annul/${a.id}`, { method: 'PUT', body: { annulled: true, reason } });
+        toast(`TIMO de ${a.name} anulado`);
+        location.hash = nextUrl();
+      } catch (e) { toast(e.message, 4000); }
+    });
     $('#com', app).addEventListener('input', (e) => { comment = e.target.value; });
     $$('[data-dec]', app).forEach((b) => b.addEventListener('click', () => { scores[b.dataset.dec] = Math.max(0, scores[b.dataset.dec] - 1); draw(); }));
     $$('[data-inc]', app).forEach((b) => b.addEventListener('click', () => {
@@ -419,12 +468,36 @@ async function renderGrade(id, attemptId) {
       try {
         await call(`/api/prof/grade/${a.id}`, { method: 'PUT', body: { scores, comment } });
         toast(`${a.name}: ${L} guardado`);
-        const next = g.attempts.find((x) => !x.graded && x.id !== a.id);
-        location.hash = next ? `#/s/${id}/c/${next.id}` : `#/s/${id}/corregir`;
+        location.hash = nextUrl();
       } catch (e) { toast(e.message, 4000); }
     });
   };
   draw();
+}
+
+function annulModal(name) {
+  return new Promise((resolve) => {
+    const back = document.createElement('div');
+    back.className = 'modal-back';
+    back.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="at" novalidate>
+      <h2 id="at" class="display" style="font-size:26px">Anular el TIMO de ${esc(name)}</h2>
+      <p style="margin:0">El alumno verá en su carta que lo anulaste y el motivo que escribas. Puedes deshacerlo después.</p>
+      <div class="field"><label class="lbl" for="motivo">Motivo de la anulación</label>
+        <textarea class="textarea" id="motivo" rows="4" maxlength="500" placeholder="Por ejemplo: entró con otro nombre para saltarse la prohibición de examen."></textarea></div>
+      <p class="small" id="merr" style="margin:0;color:var(--wax)"></p>
+      <div class="grid2"><button type="button" class="btn" data-a="0">Cancelar</button><button type="submit" class="btn danger">Anular</button></div>
+    </form>`;
+    document.body.appendChild(back);
+    const finish = (v) => { back.remove(); resolve(v); };
+    back.addEventListener('click', (e) => { if (e.target === back || e.target.closest('[data-a="0"]')) finish(null); });
+    $('form', back).addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = $('#motivo', back).value.trim();
+      if (v.length < 10) { $('#merr', back).textContent = 'Explica el motivo (mínimo 10 caracteres).'; return; }
+      finish(v);
+    });
+    $('#motivo', back).focus();
+  });
 }
 
 // ---------- enrutado ----------

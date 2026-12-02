@@ -12,6 +12,8 @@ const GRACE_MS = 45 * 1000;           // margen para envíos que llegan justo al
 const SESSION_MS = 12 * 3600 * 1000;  // duración de la sesión de profesor/admin
 const SIMILAR_WARN = 0.5;
 
+const cleanName = (v) => String(v || '').trim().replace(/\s+/g, ' ');
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -200,14 +202,19 @@ on('POST', '/api/exam/start', async ({ request, env }) => {
 
   let student;
   let isNew = false;
+  let newName = null;
   if (body.code) {
     student = await env.DB.prepare('SELECT * FROM students WHERE code = ?').bind(normalizeCode(body.code)).first();
     if (!student) throw new HttpError(404, 'Ese código no existe. Revísalo bien, letra por letra.');
   } else {
-    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
-    if (name.length < 2 || name.length > 60) throw new HttpError(400, 'Escribe el nombre de tu personaje.');
+    const first = cleanName(body.firstName);
+    const last = cleanName(body.lastName);
+    if (first.length < 2) throw new HttpError(400, 'Escribe el nombre de tu personaje.');
+    if (last.length < 2) throw new HttpError(400, 'Escribe el apellido de tu personaje.');
+    if (first.length + last.length > 60) throw new HttpError(400, 'El nombre es demasiado largo.');
     if (!CASAS.includes(body.house)) throw new HttpError(400, 'Elige tu casa.');
-    const key = nameKey(name);
+    newName = first + ' ' + last;
+    const key = nameKey(newName);
     const existing = await env.DB.prepare('SELECT * FROM students WHERE name_key = ?').bind(key).first();
     if (existing) {
       // Alumno nuevo que cerró la página a mitad de su primer examen: aún no tiene código, así que retoma con nombre y casa.
@@ -218,9 +225,14 @@ on('POST', '/api/exam/start', async ({ request, env }) => {
       student = existing;
     }
   }
+  const studentKey = student ? student.name_key : nameKey(newName);
+  const blocked = await env.DB.prepare('SELECT 1 FROM blocked WHERE subject = ? AND name_key = ?').bind(subject.id, studentKey).first();
+  if (blocked) {
+    throw new HttpError(403, 'Tu profesor ha indicado que no tienes derecho a presentar este TIMO. Si crees que es un error, habla con él.');
+  }
   if (!student) {
-    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
-    const key = nameKey(name);
+    const name = newName;
+    const key = studentKey;
     let code;
     for (let i = 0; i < 20; i++) {
       code = makeCode();
@@ -285,7 +297,7 @@ on('POST', '/api/exam/submit', async ({ request, env }) => json(await saveAttemp
 // ---------- carta ----------
 
 async function buildCarta(env, code, { ignoreRelease = false } = {}) {
-  const student = await env.DB.prepare('SELECT code, name, house FROM students WHERE code = ?').bind(normalizeCode(code)).first();
+  const student = await env.DB.prepare('SELECT code, name, name_key, house FROM students WHERE code = ?').bind(normalizeCode(code)).first();
   if (!student) throw new HttpError(404, 'Ese código no existe. Revísalo bien, letra por letra.');
   const now = Date.now();
   const release = castleToMs(CARTA_RELEASE);
@@ -296,6 +308,8 @@ async function buildCarta(env, code, { ignoreRelease = false } = {}) {
   const { results: attempts } = await env.DB.prepare('SELECT * FROM attempts WHERE code = ?').bind(student.code).all();
   const { results: just } = await env.DB.prepare('SELECT subject FROM justified WHERE code = ?').bind(student.code).all();
   const justifiedSet = new Set(just.map((j) => j.subject));
+  const { results: blk } = await env.DB.prepare('SELECT subject FROM blocked WHERE name_key = ?').bind(student.name_key).all();
+  const blockedSet = new Set(blk.map((b) => b.subject));
   const bySubject = Object.fromEntries(attempts.map((a) => [a.subject, a]));
 
   const rows = [];
@@ -305,7 +319,11 @@ async function buildCarta(env, code, { ignoreRelease = false } = {}) {
     const a = bySubject[s.id];
     if (!a) {
       if (now < t.closes) rows.push({ id: s.id, nombre: s.nombre, estado: 'pendiente' });
-      else rows.push({ id: s.id, nombre: s.nombre, estado: justifiedSet.has(s.id) ? 'justificado' : 'np' });
+      else rows.push({ id: s.id, nombre: s.nombre, estado: blockedSet.has(s.id) ? 'sin_derecho' : justifiedSet.has(s.id) ? 'justificado' : 'np' });
+      continue;
+    }
+    if (a.annulled) {
+      rows.push({ id: s.id, nombre: s.nombre, profesor: s.profesor, estado: 'anulado', motivo: a.annul_reason });
       continue;
     }
     if (!a.submitted_at) {
@@ -356,7 +374,7 @@ async function subjectStatus(env, s, overrides, now) {
   const { n: qCount } = await env.DB.prepare('SELECT COUNT(*) AS n FROM questions WHERE subject = ?').bind(s.id).first();
   const practical = await env.DB.prepare('SELECT 1 FROM practicals WHERE subject = ?').bind(s.id).first();
   const counts = await env.DB.prepare(
-    'SELECT COUNT(*) AS total, SUM(CASE WHEN graded_at IS NOT NULL THEN 1 ELSE 0 END) AS graded FROM attempts WHERE subject = ?'
+    'SELECT COUNT(*) AS total, SUM(CASE WHEN graded_at IS NOT NULL OR annulled = 1 THEN 1 ELSE 0 END) AS graded FROM attempts WHERE subject = ?'
   ).bind(s.id).first();
   const fase = now < t.opens ? 'preparar' : now < t.closes ? 'en_curso' : 'corregir';
   return {
@@ -455,6 +473,7 @@ on('GET', '/api/prof/attempts/:id', async ({ request, env, params }) => {
       id: a.id, code: a.code, name: a.name, house: a.house, theory: a.theory, falladas: wrong.map((w) => w.n),
       practical: a.practical, pastes: JSON.parse(a.pastes), startedAt: a.started_at, submittedAt: a.submitted_at,
       scores: a.scores ? JSON.parse(a.scores) : null, comment: a.comment, graded: !!a.graded_at, parecido: null,
+      annulled: !!a.annulled, annulReason: a.annul_reason,
     };
   });
   for (const a of list) {
@@ -476,11 +495,12 @@ on('GET', '/api/prof/attempts/:id', async ({ request, env, params }) => {
 
 on('PUT', '/api/prof/grade/:attemptId', async ({ request, env, params }) => {
   const session = await auth(request, env);
-  const a = await env.DB.prepare('SELECT id, subject, submitted_at, deadline FROM attempts WHERE id = ?').bind(params.attemptId).first();
+  const a = await env.DB.prepare('SELECT id, subject, submitted_at, deadline, annulled FROM attempts WHERE id = ?').bind(params.attemptId).first();
   if (!a) throw new HttpError(404, 'Examen no encontrado');
   const s = requireSubject(session, a.subject);
   const t = timing(s, await loadOverrides(env));
   if (Date.now() < t.closes) throw new HttpError(409, 'Podrás corregir cuando termine el examen.');
+  if (a.annulled) throw new HttpError(409, 'Este TIMO está anulado. Quita la anulación para corregirlo.');
   await finalizeExpired(env, s.id);
   const body = await readJson(request);
   const scores = {};
@@ -505,6 +525,57 @@ on('PUT', '/api/prof/justify', async ({ request, env }) => {
   return json({ ok: true });
 });
 
+on('PUT', '/api/prof/annul/:attemptId', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const a = await env.DB.prepare('SELECT id, subject FROM attempts WHERE id = ?').bind(params.attemptId).first();
+  if (!a) throw new HttpError(404, 'Examen no encontrado');
+  const s = requireSubject(session, a.subject);
+  const t = timing(s, await loadOverrides(env));
+  if (Date.now() < t.closes) throw new HttpError(409, 'Podrás anular un TIMO cuando termine el examen.');
+  await finalizeExpired(env, s.id);
+  const body = await readJson(request);
+  if (body.annulled) {
+    const reason = String(body.reason || '').trim().slice(0, 500);
+    if (reason.length < 10) throw new HttpError(400, 'Explica el motivo de la anulación (mínimo 10 caracteres).');
+    await env.DB.prepare('UPDATE attempts SET annulled = 1, annul_reason = ? WHERE id = ?').bind(reason, a.id).run();
+  } else {
+    await env.DB.prepare("UPDATE attempts SET annulled = 0, annul_reason = '' WHERE id = ?").bind(a.id).run();
+  }
+  return json({ ok: true });
+});
+
+async function blockedList(env, subjectId) {
+  const { results } = await env.DB.prepare('SELECT name, name_key AS key FROM blocked WHERE subject = ? ORDER BY name').bind(subjectId).all();
+  return results;
+}
+
+on('GET', '/api/prof/blocked/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  return json({ blocked: await blockedList(env, s.id) });
+});
+
+on('POST', '/api/prof/blocked/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  const body = await readJson(request);
+  const first = cleanName(body.firstName);
+  const last = cleanName(body.lastName);
+  if (first.length < 2 || last.length < 2) throw new HttpError(400, 'Escribe el nombre y el apellido del alumno.');
+  const name = first + ' ' + last;
+  await env.DB.prepare('INSERT OR IGNORE INTO blocked (subject, name_key, name, created_at) VALUES (?, ?, ?, ?)')
+    .bind(s.id, nameKey(name), name, Date.now()).run();
+  return json({ blocked: await blockedList(env, s.id) });
+});
+
+on('POST', '/api/prof/unblock/:id', async ({ request, env, params }) => {
+  const session = await auth(request, env);
+  const s = requireSubject(session, params.id);
+  const body = await readJson(request);
+  await env.DB.prepare('DELETE FROM blocked WHERE subject = ? AND name_key = ?').bind(s.id, String(body.key || '')).run();
+  return json({ blocked: await blockedList(env, s.id) });
+});
+
 // ---------- desarrollador (admin) ----------
 
 on('POST', '/api/admin/login', async ({ request, env }) => {
@@ -519,13 +590,15 @@ on('GET', '/api/admin/summary', async ({ request, env }) => {
   await finalizeExpired(env);
   const now = Date.now();
   const overrides = await loadOverrides(env);
-  const { results: students } = await env.DB.prepare('SELECT code, name, house FROM students ORDER BY name').all();
-  const { results: attempts } = await env.DB.prepare('SELECT id, code, subject, theory, scores, graded_at, submitted_at, deadline FROM attempts').all();
+  const { results: students } = await env.DB.prepare('SELECT code, name, name_key, house FROM students ORDER BY name').all();
+  const { results: attempts } = await env.DB.prepare('SELECT id, code, subject, theory, scores, graded_at, submitted_at, deadline, annulled FROM attempts').all();
+  const { results: blk } = await env.DB.prepare('SELECT subject, name_key FROM blocked').all();
+  const blockedSet = new Set(blk.map((b) => b.name_key + '|' + b.subject));
   const { results: just } = await env.DB.prepare('SELECT code, subject FROM justified').all();
   const justSet = new Set(just.map((j) => j.code + '|' + j.subject));
   const byKey = Object.fromEntries(attempts.map((a) => [a.code + '|' + a.subject, a]));
 
-  const houses = Object.fromEntries(CASAS.map((h) => [h, { E: 0, S: 0, A: 0, I: 0, D: 0, T: 0, NP: 0, J: 0, alumnos: 0 }]));
+  const houses = Object.fromEntries(CASAS.map((h) => [h, { E: 0, S: 0, A: 0, I: 0, D: 0, T: 0, NP: 0, J: 0, SD: 0, ANU: 0, alumnos: 0 }]));
   const rows = students.map((st) => {
     houses[st.house].alumnos++;
     const notas = {};
@@ -533,7 +606,8 @@ on('GET', '/api/admin/summary', async ({ request, env }) => {
       const t = timing(s, overrides);
       const a = byKey[st.code + '|' + s.id];
       let v;
-      if (!a) v = now < t.closes ? '' : justSet.has(st.code + '|' + s.id) ? 'J' : 'NP';
+      if (!a) v = now < t.closes ? '' : blockedSet.has(st.name_key + '|' + s.id) ? 'SD' : justSet.has(st.code + '|' + s.id) ? 'J' : 'NP';
+      else if (a.annulled) v = 'ANU';
       else if (!a.submitted_at) v = '…';
       else if (!a.graded_at) v = '?';
       else {

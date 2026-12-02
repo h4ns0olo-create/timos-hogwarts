@@ -4,8 +4,6 @@
   "description": "TIMOs del rol de Hogwarts",
   "scripts": {
     "dev": "wrangler dev",
-    "db:local": "wrangler d1 migrations apply timos --local",
-    "db:remote": "wrangler d1 migrations apply timos --remote",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

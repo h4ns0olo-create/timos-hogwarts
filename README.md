@@ -14,7 +14,7 @@ Funciona en **Cloudflare** (Workers + base de datos D1), en el plan gratuito.
 
 - `src/config.js`: fechas, horarios, profesores, duración, plazos y pauta. **Aquí se cambia casi todo.**
 - `src/worker.js`: el servidor (API). Corrige la teoría, controla los tiempos y arma la carta.
-- `migrations/`: estructura de la base de datos.
+- `src/schema.js`: estructura de la base de datos. La web crea y actualiza sus tablas sola al arrancar.
 - `public/`: las páginas (HTML, CSS y JavaScript sin compilar).
 
 Las contraseñas **no están en el código**. Se guardan como secretos de Cloudflare:

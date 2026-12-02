@@ -12,8 +12,7 @@
     {
       "binding": "DB",
       // Sin database_id: al publicar, Cloudflare crea la base de datos "timos" automáticamente.
-      "database_name": "timos",
-      "migrations_dir": "migrations"
+      "database_name": "timos"
     }
   ],
   "observability": { "enabled": true }

@@ -203,6 +203,8 @@ export function badge(row) {
   if (row.estado === 'nota') return `<span class="badge ${'ESA'.includes(row.letra) ? 'pass' : 'fail'}" title="${esc(LETTER_NAMES[row.letra])}">${row.letra}</span>`;
   if (row.estado === 'np') return '<span class="badge np" title="No presentado">NP</span>';
   if (row.estado === 'justificado') return '<span class="badge j" title="Justificado">JUS</span>';
+  if (row.estado === 'sin_derecho') return '<span class="badge np" title="Sin derecho a examen">SD</span>';
+  if (row.estado === 'anulado') return '<span class="badge fail" style="font-size:11px" title="Anulado">ANU</span>';
   if (row.estado === 'sin_corregir') return '<span class="badge pend" title="Sin corregir">…</span>';
   return '<span class="badge pend">—</span>';
 }
@@ -245,12 +247,17 @@ export function cartaHtml(c) {
       <div><b>${t.np}</b><span class="tiny">no presentados</span></div>
     </div>
     <p class="tiny center-text" style="margin:0;color:var(--ink2)"><strong>Aprobado:</strong> E Extraordinario · S Supera las Expectativas · A Aceptable<br>
-    <strong>Suspenso:</strong> I Insatisfactorio · D Desastroso · T Troll · NP No presentado · JUS Justificado</p>
+    <strong>Suspenso:</strong> I Insatisfactorio · D Desastroso · T Troll<br>
+    NP No presentado · JUS Justificado · SD Sin derecho a examen · ANU Anulado</p>
   </div></article>`;
 }
 
 export function cartaDetailHtml(c) {
-  return c.rows.filter((r) => r.estado === 'nota').map((r) => `<details class="subj">
+  const annulled = c.rows.filter((r) => r.estado === 'anulado').map((r) => `<details class="subj">
+    <summary><span>${esc(r.nombre)}</span>${badge(r)}</summary>
+    <div class="content"><div class="small" style="font-weight:600;color:var(--wax)">El Prof. ${esc(r.profesor)} anuló este TIMO.</div>
+    <div class="quote">${esc(r.motivo)}</div></div></details>`).join('');
+  return annulled + c.rows.filter((r) => r.estado === 'nota').map((r) => `<details class="subj">
     <summary><span>${esc(r.nombre)}</span><span class="row" style="gap:8px"><span class="small muted mono">${r.total}/100</span>${badge(r)}</span></summary>
     <div class="content">
       <div class="small muted">Teoría ${r.teoria}/60 · Práctica ${r.practica}/40 · ${esc(LETTER_NAMES[r.letra])}</div>
@@ -322,9 +329,9 @@ export async function cartaImage(c) {
     g.textAlign = 'center'; g.font = `34px ${mono}`;
     g.fillText(r.estado === 'nota' || r.estado === 'sin_corregir' ? String(r.teoria) : '—', cols.te, y);
     g.fillText(r.estado === 'nota' ? String(r.practica) : '—', cols.pr, y);
-    const label = r.estado === 'nota' ? r.letra : r.estado === 'np' ? 'NP' : r.estado === 'justificado' ? 'JUS' : '—';
+    const label = r.estado === 'nota' ? r.letra : { np: 'NP', justificado: 'JUS', sin_derecho: 'SD', anulado: 'ANU' }[r.estado] || '—';
     const pass = r.estado === 'nota' && 'ESA'.includes(r.letra);
-    const fail = r.estado === 'nota' && !pass;
+    const fail = (r.estado === 'nota' && !pass) || r.estado === 'anulado';
     if (pass) { g.fillStyle = h1; g.fillRect(cols.nota - 34, y - 26, 68, 50); g.fillStyle = '#fff'; }
     else if (fail) { g.strokeStyle = '#8E1F1F'; g.lineWidth = 4; g.strokeRect(cols.nota - 32, y - 24, 64, 46); g.fillStyle = '#8E1F1F'; }
     else { g.fillStyle = r.estado === 'justificado' ? '#E4EDE2' : '#E2D5B8'; g.fillRect(cols.nota - 34, y - 26, 68, 50); g.fillStyle = '#3A2E20'; }
@@ -344,8 +351,10 @@ export async function cartaImage(c) {
     g.fillStyle = '#4A3B2A'; g.font = `28px ${serif}`; g.fillText(l, x + bw / 2, y + 36);
   });
   g.fillStyle = '#4A3B2A'; g.font = `26px ${serif}`; g.textAlign = 'center';
-  g.fillText('E Extraordinario · S Supera las Expectativas · A Aceptable', W / 2, H - 150);
-  g.fillText('I Insatisfactorio · D Desastroso · T Troll · NP No presentado', W / 2, H - 112);
-  g.fillStyle = '#6B5A45'; g.font = `italic 28px ${serif}`; g.fillText('Tribunal de Exámenes Mágicos', W / 2, H - 70);
+  g.fillText('E Extraordinario · S Supera las Expectativas · A Aceptable', W / 2, H - 162);
+  g.fillText('I Insatisfactorio · D Desastroso · T Troll · NP No presentado', W / 2, H - 126);
+  g.font = `22px ${serif}`;
+  g.fillText('JUS Justificado · SD Sin derecho a examen · ANU Anulado', W / 2, H - 94);
+  g.fillStyle = '#6B5A45'; g.font = `italic 24px ${serif}`; g.fillText('Tribunal de Exámenes Mágicos', W / 2, H - 70);
   return new Promise((resolve) => cv.toBlob(resolve, 'image/png'));
 }

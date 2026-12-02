@@ -183,7 +183,7 @@ function renderIdent(id) {
   const s = S.schedule.subjects.find((x) => x.id === id);
   if (!s) { location.hash = '#/'; return; }
   const savedCode = store.get('timo_code') || '';
-  const st = { tab: savedCode ? 'codigo' : 'nuevo', house: null, name: '', code: savedCode, busy: false, error: '' };
+  const st = { tab: savedCode ? 'codigo' : 'nuevo', house: null, first: '', last: '', code: savedCode, busy: false, error: '' };
 
   const draw = () => {
     const status = subjectStatus(s);
@@ -201,8 +201,13 @@ function renderIdent(id) {
         <button type="button" role="tab" data-tab="codigo" aria-selected="${st.tab === 'codigo'}">Ya tengo código</button>
       </div>
       ${st.tab === 'nuevo' ? `
-        <div class="field"><label class="lbl" for="nombre">Nombre de tu personaje</label>
-          <input class="input" id="nombre" autocomplete="off" maxlength="60" value="${esc(st.name)}" placeholder="Nombre y apellido"></div>
+        <div class="grid2">
+          <div class="field"><label class="lbl" for="nombre">Nombre</label>
+            <input class="input" id="nombre" autocomplete="off" maxlength="30" value="${esc(st.first)}" placeholder="Elara"></div>
+          <div class="field"><label class="lbl" for="apellido">Apellido</label>
+            <input class="input" id="apellido" autocomplete="off" maxlength="30" value="${esc(st.last)}" placeholder="Vance"></div>
+        </div>
+        <p class="small muted" style="margin:-4px 0 0">Escríbelos tal como es tu personaje en el rol.</p>
         <div class="field"><div class="lbl" id="casa-l">Tu casa</div>
           <div class="houses" role="group" aria-labelledby="casa-l">
             ${S.schedule.houses.map((h) => `<button type="button" class="housebtn" data-house="${h}" aria-pressed="${st.house === h}">${houseFlag(h)}<span style="flex:1">${h}</span>${st.house === h ? `<span style="color:var(--h1)">${icon('check', 18)}</span>` : ''}</button>`).join('')}
@@ -221,7 +226,8 @@ function renderIdent(id) {
 
     $$('[data-tab]', app).forEach((b) => b.addEventListener('click', () => { st.tab = b.dataset.tab; st.error = ''; draw(); }));
     $$('.housebtn', app).forEach((b) => b.addEventListener('click', () => { st.house = b.dataset.house; draw(); }));
-    const n = $('#nombre', app); if (n) n.addEventListener('input', () => { st.name = n.value; });
+    const n = $('#nombre', app); if (n) n.addEventListener('input', () => { st.first = n.value; });
+    const ap = $('#apellido', app); if (ap) ap.addEventListener('input', () => { st.last = ap.value; });
     const c = $('#codigo', app); if (c) c.addEventListener('input', () => { st.code = c.value; });
     $('form', app).addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -229,9 +235,10 @@ function renderIdent(id) {
       st.error = '';
       const body = { subject: s.id };
       if (st.tab === 'nuevo') {
-        if (st.name.trim().length < 2) { st.error = 'Escribe el nombre de tu personaje.'; return draw(); }
+        if (st.first.trim().length < 2) { st.error = 'Escribe el nombre de tu personaje.'; return draw(); }
+        if (st.last.trim().length < 2) { st.error = 'Escribe el apellido de tu personaje.'; return draw(); }
         if (!st.house) { st.error = 'Elige tu casa.'; return draw(); }
-        body.name = st.name.trim(); body.house = st.house;
+        body.firstName = st.first.trim(); body.lastName = st.last.trim(); body.house = st.house;
       } else {
         if (!st.code.trim()) { st.error = 'Escribe tu código.'; return draw(); }
         body.code = st.code.trim();

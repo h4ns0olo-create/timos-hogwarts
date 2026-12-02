@@ -74,9 +74,9 @@ async function renderResumen() {
   try { s = await getSummary(); } catch (e) { return frame('resumen', `<div class="alert err">${esc(e.message)}</div>`); }
   frame('resumen', `
     <h2 style="font-size:20px">Notas por casa</h2>
-    <p class="small muted" style="margin:0">Cuántas notas de cada tipo ha sacado cada casa, para que apliques los puntos. «NP» = no presentados sin justificar.</p>
-    <div class="table-wrap"><table class="data"><thead><tr><th>Casa</th><th class="c">Alumnos</th>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J'].map((k) => `<th class="c">${k === 'J' ? 'JUS' : k}</th>`).join('')}</tr></thead>
-    <tbody>${Object.entries(s.houses).map(([h, v]) => `<tr><td><span class="row" style="gap:8px">${houseFlag(h)} ${h}</span></td><td class="c">${v.alumnos}</td>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J'].map((k) => `<td class="c">${v[k] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="small muted" style="margin:0">Cuántas notas de cada tipo ha sacado cada casa, para que apliques los puntos. «NP» = no presentados sin justificar, «SD» = sin derecho a examen, «ANU» = TIMO anulado.</p>
+    <div class="table-wrap"><table class="data"><thead><tr><th>Casa</th><th class="c">Alumnos</th>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J', 'SD', 'ANU'].map((k) => `<th class="c">${k === 'J' ? 'JUS' : k}</th>`).join('')}</tr></thead>
+    <tbody>${Object.entries(s.houses).map(([h, v]) => `<tr><td><span class="row" style="gap:8px">${houseFlag(h)} ${h}</span></td><td class="c">${v.alumnos}</td>${['E', 'S', 'A', 'I', 'D', 'T', 'NP', 'J', 'SD', 'ANU'].map((k) => `<td class="c">${v[k] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
     <h2 style="font-size:20px;margin-top:8px">Estado de cada examen</h2>
     <div class="table-wrap"><table class="data"><thead><tr><th>Asignatura</th><th>Profesor</th><th>Examen</th><th class="c">Preguntas</th><th class="c">Caso</th><th class="c">Alumnos</th><th class="c">Corregidos</th><th>Fase</th></tr></thead>
     <tbody>${s.subjects.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(x.profesor)}</td><td>${esc(cap(dayLong(x.opens)))} ${hhmm(x.opens)}${x.override ? ' <span class="chip warn">cambiado</span>' : ''}</td>
@@ -97,7 +97,7 @@ async function renderAlumnos() {
       : '<p class="muted" style="padding:12px;margin:0">Nadie todavía.</p>';
     $$('[data-copy]', app).forEach((b) => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Código copiado'); } catch { /* nada */ } }));
   };
-  frame('alumnos', `<p class="small muted" style="margin:0">${s.students.length} alumnos. Toca un código para copiarlo. «?» = sin corregir, «…» = haciendo el examen, «NP» = no presentado, «J» = justificado.</p>
+  frame('alumnos', `<p class="small muted" style="margin:0">${s.students.length} alumnos. Toca un código para copiarlo. «?» = sin corregir, «…» = haciendo el examen, «NP» = no presentado, «J» = justificado, «SD» = sin derecho a examen, «ANU» = anulado.</p>
     <input class="input" id="q" placeholder="Buscar por nombre o código" autocomplete="off">
     <div class="table-wrap" id="tabla"></div>`);
   draw();
